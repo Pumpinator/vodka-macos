@@ -504,6 +504,32 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
     ]
 }
 
+/// Transitions all subresources of a `LAYOUT_RENDER_TARGET` texture into
+/// `LAYOUT_UNORDERED_ACCESS` for a UAV clear and back to `LAYOUT_RENDER_TARGET`.
+pub(crate) fn rtv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
+    use windows::core::Interface;
+    let resource = texture.as_raw();
+    let sub = [u32::MAX, 0, 0, 0, 0, 0];
+    [
+        Texture {
+            sync: [SYNC_ALL, SYNC_CLEAR_UAV],
+            access: [ACCESS_RENDER_TARGET, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS],
+            resource,
+            sub,
+            flags: 0,
+        },
+        Texture {
+            sync: [SYNC_CLEAR_UAV, SYNC_RENDER_TARGET],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_RENDER_TARGET],
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_RENDER_TARGET],
+            resource,
+            sub,
+            flags: 0,
+        },
+    ]
+}
+
 /// Diagnostics (the pass recorder's and the capture's copies inside a
 /// title list): the two barriers around a copy out of the first
 /// subresource of title texture `texture` where a command of the title's

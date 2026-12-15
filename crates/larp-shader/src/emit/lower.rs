@@ -16887,6 +16887,7 @@ impl<'a> Lower<'a> {
             return false;
         }
         let mut saw_int = false;
+        let mut float_use = false;
         while let Some(val) = work.pop() {
             for &phi in r.phis.get(&val).into_iter().flatten() {
                 if seen.insert(phi) {
@@ -16913,14 +16914,20 @@ impl<'a> Lower<'a> {
                     }
                     continue;
                 }
+                // `0xffff_ffff` is an integer texel ("nothing written" in
+                // an atomic-min depth target) whatever its other uses: a
+                // float load would not keep it.
+                if is_u32_sentinel_cmp(u, &regs) {
+                    return true;
+                }
                 if is_int_only_consumer(u, &regs) {
                     saw_int = true;
                     continue;
                 }
-                return false;
+                float_use = true;
             }
         }
-        saw_int
+        saw_int && !float_use
     }
 
     /// The direction a cube sample's face coordinates stand for: the
@@ -18623,6 +18630,20 @@ fn is_type_neutral_passthrough(u: &Inst, regs: &[Reg]) -> bool {
     }
 }
 
+/// Whether `u` is an unsigned 32-bit (in)equality test of `regs` against
+/// `-1` (`0xffff_ffff`), as `PS_DownsampleColorAndCoC` (`f987c56098b9faff`)
+/// tests an `R32_UINT` atomic-min depth texel before it takes it as float.
+fn is_u32_sentinel_cmp(u: &Inst, regs: &[Reg]) -> bool {
+    let Fields::Valu(v) = &u.fields else {
+        return false;
+    };
+    v.abs == 0
+        && v.neg == 0
+        && matches!(u.name(), "v_cmp_eq_u32" | "v_cmp_ne_u32" | "v_cmpx_eq_u32" | "v_cmpx_ne_u32")
+        && v.src.iter().any(|s| matches!(s, Operand::Const(193) | Operand::Literal(u32::MAX)))
+        && v.src.iter().any(|&s| regs.iter().any(|&r| operand_has_reg(s, r)))
+}
+
 /// Whether `u` consumes `regs` unambiguously as integer data (integer ALU,
 /// integer compare/convert, bit shift/extract, or memory address/coordinate).
 fn is_int_only_consumer(u: &Inst, regs: &[Reg]) -> bool {
@@ -19202,6 +19223,20 @@ pub(super) mod int_image_load_tests {
         let names = dxil_names(&emit_image_load_cs(&[vop1(0x006, 0, 256 + 5)]));
         assert!(names.iter().any(|n| n == "dx.op.textureLoad.i32"), "{names:?}");
         assert!(names.iter().any(|n| n == "dx.types.ResRet.i32"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "dx.op.textureLoad.f32"), "{names:?}");
+    }
+
+    #[test]
+    fn int_image_load_with_u32_sentinel_and_float_use_emits_texture_load_i32() {
+        // As PS_DownsampleColorAndCoC (f987c56098b9faff): an R32_UINT
+        // atomic-min depth texel used as float and tested against -1.
+        let v_cmp_ne_u32_vcc_m1_v5 = 0x7C00_0000 | (0xC5 << 17) | (5 << 9) | 193;
+        let names = dxil_names(&emit_image_load_cs(&[
+            vop2(0x04, 6, 5, 242), // v_mul_legacy_f32 v6, 1.0, v5
+            v_cmp_ne_u32_vcc_m1_v5,
+            vop2(0x01, 0, 6, 128), // v_cndmask_b32 v0, 0, v6, vcc
+        ]));
+        assert!(names.iter().any(|n| n == "dx.op.textureLoad.i32"), "{names:?}");
         assert!(!names.iter().any(|n| n == "dx.op.textureLoad.f32"), "{names:?}");
     }
 

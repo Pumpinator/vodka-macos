@@ -1853,6 +1853,9 @@ extern "system" fn clear_rtv(
     #[cfg(feature = "diagnostics")]
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
+    if clear_uint_rtv_as_uav(this, list, host, texture, &record, color, rects) {
+        return;
+    }
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
     list.note_gpu_work();
     list.bump_indirect_epoch();
@@ -1861,6 +1864,107 @@ extern "system" fn clear_rtv(
         uses(list, record.resource, RENDER_TARGET);
         list.list.ClearRenderTargetView(rtv, color, rects);
     }
+}
+
+/// D3DMetal clears an `R32_UINT` render target to 0 where the colour is
+/// `+inf` (or any value past `u32::MAX`), not to `0xffff_ffff` as D3D12
+/// converts it. The title clears its atomic-min depth target for the
+/// depth of field's CoC downsample (`PS_DownsampleColorAndCoC`) that way,
+/// and the shader takes `0xffff_ffff` as "nothing written": with 0 every
+/// tile looks focused at depth 0 and people near the focus plane blur. On
+/// macOS such a clear of a texture that allows unordered access is made
+/// as a UAV clear with the converted integers instead; whether it was.
+fn clear_uint_rtv_as_uav(
+    this: This,
+    list: &crate::host::HostList,
+    host: &crate::host::Host,
+    texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    record: &crate::descriptor::RtvRecord,
+    color: &[f32; 4],
+    rects: Option<&[windows::Win32::Foundation::RECT]>,
+) -> bool {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
+
+    /// Descriptor slots, reused in turn: a slot is rewritten only after
+    /// this many more such clears, long after its list ran.
+    const SLOTS: usize = 64;
+    struct Heaps {
+        visible: ID3D12DescriptorHeap,
+        hidden: ID3D12DescriptorHeap,
+        stride: usize,
+        next: AtomicUsize,
+    }
+    static HEAPS: OnceLock<Option<Heaps>> = OnceLock::new();
+
+    if !color.iter().any(|&c| c >= u32::MAX as f32) || !larp_core::host::on_macos() {
+        return false;
+    }
+    // SAFETY: a live resource.
+    let desc = unsafe { texture.GetDesc() };
+    if record.desc().map_or(desc.Format, |v| v.Format) != DXGI_FORMAT_R32_UINT
+        || desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
+    {
+        return false;
+    }
+    let Some(heaps) = HEAPS
+        .get_or_init(|| {
+            let heap = |flags| {
+                let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: SLOTS as u32,
+                    Flags: flags,
+                    NodeMask: 0,
+                };
+                // SAFETY: a valid heap description.
+                unsafe { host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc) }.ok()
+            };
+            Some(Heaps {
+                visible: heap(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)?,
+                hidden: heap(D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?,
+                // SAFETY: a plain query.
+                stride: unsafe {
+                    host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                } as usize,
+                next: AtomicUsize::new(0),
+            })
+        })
+        .as_ref()
+    else {
+        return false;
+    };
+    // D3D12's float to integer conversion of a clear colour: saturating,
+    // NaN to 0.
+    let values = color.map(|c| c as u32);
+    let offset = heaps.next.fetch_add(1, Relaxed) % SLOTS * heaps.stride;
+    // SAFETY: the heaps live for the process.
+    let (visible_cpu, visible_gpu, hidden_cpu) = unsafe {
+        (
+            D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heaps.visible.GetCPUDescriptorHandleForHeapStart().ptr + offset },
+            D3D12_GPU_DESCRIPTOR_HANDLE { ptr: heaps.visible.GetGPUDescriptorHandleForHeapStart().ptr + offset as u64 },
+            D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heaps.hidden.GetCPUDescriptorHandleForHeapStart().ptr + offset },
+        )
+    };
+    let [to_uav, to_rtv] = crate::barriers::rtv_to_uav_around(texture);
+    list.note_gpu_work();
+    list.bump_indirect_epoch();
+    list.keep(&heaps.visible);
+    // SAFETY: an open list; fresh views of a live texture that allows
+    // unordered access.
+    unsafe {
+        host.device.CreateUnorderedAccessView(texture, None, None, visible_cpu);
+        host.device.CreateUnorderedAccessView(texture, None, None, hidden_cpu);
+        uses(list, record.resource, 0x4);
+        crate::barriers::record_textures(&list.list, &[to_uav]);
+        list.list.SetDescriptorHeaps(&[Some(heaps.visible.clone())]);
+        list.list.ClearUnorderedAccessViewUint(visible_gpu, hidden_cpu, texture, &values, rects.unwrap_or(&[]));
+        crate::barriers::record_textures(&list.list, &[to_rtv]);
+    }
+    // The title's heaps and roots are bound again before its next command.
+    with_recording(this, |l, state| state.after_foreign(l));
+    true
 }
 
 /// `ClearDepthStencilView(handle, flags, depth, stencil, count, rects)`;
