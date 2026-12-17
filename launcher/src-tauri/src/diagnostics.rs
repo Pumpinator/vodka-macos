@@ -4,7 +4,7 @@ mod redact;
 mod tests;
 
 use crate::{
-    Config, Launcher, Reply, hardware,
+    Config, Launcher, Reply, budget, hardware,
     process::{self, Kind, Line, crash::Crash},
     runtimes, settings, updater,
 };
@@ -192,6 +192,40 @@ fn runtime_version<'a>(build: Option<&str>, launcher_build: &str, version: &'a s
     }
 }
 
+pub(crate) fn startup_gpu_lines(hw: &hardware::Hardware) -> Vec<String> {
+    gpu_lines(hw, None)
+}
+
+fn gpu_lines(hw: &hardware::Hardware, scrub: Option<&Redactor>) -> Vec<String> {
+    let stamp =
+        |label: &str, name: &str, arch: &str, vram: Option<usize>, version: Option<&str>| {
+            let name = scrub.map_or_else(|| name.replace(['\r', '\n'], " "), |s| s.line(name));
+            let memory = vram.map_or_else(|| UNKNOWN.to_owned(), |v| (v >> 20).to_string());
+            let driver = version.unwrap_or(UNKNOWN);
+            let sep = if scrub.is_some() { "\n" } else { " | " };
+            format!(
+                "{label}: {name}{sep}Arch: {arch}{sep}VRAM (MiB): {memory}{sep}Driver: {driver}"
+            )
+        };
+    let mut lines = vec![stamp(
+        "GPU",
+        hw.gpu.as_deref().unwrap_or(UNKNOWN),
+        &hw.arch,
+        hw.vram_bytes,
+        hw.driver_version.as_deref().or(hw.driver.as_deref()),
+    )];
+    for card in &hw.additional_adapters {
+        lines.push(stamp(
+            "Additional GPU",
+            &card.gpu,
+            &hardware::architecture(Some(&card.gpu)),
+            Some(card.vram_bytes),
+            card.driver_version.as_deref(),
+        ));
+    }
+    lines
+}
+
 fn report(
     config: &Config,
     base: &Path,
@@ -208,22 +242,62 @@ fn report(
     let runtime = runtime_version(build.as_deref(), launcher_build, version);
     let mut text = format!(
         "VODKA diagnostics\nLauncher {version} (build {launcher_build})\nRuntime {runtime} (build {})\n\
-         OS: {}\nGPU: {}\nVRAM (MiB): {}\nDriver: {}\nLogical cores: {}\n",
+         OS: {}\n{}\nLogical cores: {}\n",
         build.as_deref().unwrap_or(UNKNOWN),
         scrub.line(&hw.os),
-        scrub.line(hw.gpu.as_deref().unwrap_or(UNKNOWN)),
-        hw.vram_bytes
-            .map(|v| (v >> 20).to_string())
-            .as_deref()
-            .unwrap_or(UNKNOWN),
-        hw.driver.as_deref().unwrap_or(UNKNOWN),
+        gpu_lines(hw, Some(&scrub)).join("\n"),
         hw.logical_cores,
     );
     // Never serialize Config or free-form paths. Launch choice strings must
     // pass the same allow-lists as Play. settings::load returns known choices.
+    let data = &config.paths.data_dir;
+    let saved = data
+        .is_absolute()
+        .then(|| settings::load(data).ok())
+        .flatten();
     if config.validate().is_ok() {
         let opt = &config.launch;
+        let fit = budget::evaluate_config_fit(
+            hw,
+            config,
+            saved.as_ref().unwrap_or(&settings::Values::new()),
+        );
+        if fit.verdict != "fits" {
+            let mut active = Vec::new();
+            for segment in &fit.segments {
+                let key = segment.id;
+                let value = match key {
+                    "console" => Some(&opt.console),
+                    "resolution" => Some(&opt.resolution),
+                    _ => saved.as_ref().and_then(|s| s.get(key)),
+                };
+                #[cfg(target_os = "linux")]
+                let value = config.linux.pins.get(key).or(value);
+                active.push(match value.map_or("default", String::as_str) {
+                    "on" => key.to_owned(),
+                    value => format!("{key}={value}"),
+                });
+            }
+            if fit.flagged_controls.contains(&"dlssPreset") {
+                active.push(format!("dlss_preset={}", opt.dlss_preset));
+            }
+            if fit.flagged_controls.contains(&"dlssInt8") {
+                active.push(format!("dlss_int8={}", opt.dlss_int8));
+            }
+            let memory = format!(
+                "est. {} / {} GB usable on {} GB",
+                fit.estimated_gb, fit.budget_gb, fit.total_vram_gb
+            );
+            let _ = writeln!(
+                text,
+                "Config fit: {} ({memory} {}; active: {})",
+                fit.verdict,
+                fit.arch,
+                active.join(", ")
+            );
+        }
         let launch = serde_json::json!({
+            "configFit": fit,
             "console": opt.console, "resolution": opt.resolution, "rt": opt.rt,
             "dlssPreset": opt.dlss_preset, "dlssInt8": opt.dlss_int8,
             "useMfgUnlocker": opt.use_mfg_unlocker, "asyncCompute": opt.async_compute,
@@ -237,12 +311,7 @@ fn report(
     } else {
         text.push_str("Current launch settings: unavailable\n");
     }
-    let data = &config.paths.data_dir;
-    let saved = data
-        .is_absolute()
-        .then(|| settings::load(data).ok())
-        .flatten()
-        .and_then(|values| serde_json::to_string(&values).ok());
+    let saved = saved.and_then(|values| serde_json::to_string(&values).ok());
     let _ = writeln!(
         text,
         "Saved game overrides: {}",

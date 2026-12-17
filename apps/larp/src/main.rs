@@ -13,9 +13,11 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod rain;
 mod run;
 mod shader;
 mod subrender;
+mod shader_manifest;
 mod translate;
 mod weather;
 
@@ -162,6 +164,11 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
+        /// Measure original translations without loading replacements or a device.
+        #[arg(long, requires = "profile", conflicts_with_all = ["pipelines", "list"])]
+        digests: Option<PathBuf>,
+        #[arg(long, requires = "digests", conflicts_with_all = ["pipelines", "list"])]
+        profile: Option<String>,
         /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
@@ -176,6 +183,25 @@ enum Command {
         /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
         jobs: Option<usize>,
+    },
+    /// Generate and check all release translation profiles in isolated workers.
+    ShaderManifest {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        jobs: Option<usize>,
+        #[arg(long, hide = true)]
+        worker: Option<String>,
+    },
+    /// Verify the embedded translation manifest and optionally compare a prior set.
+    ShaderKey {
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, requires = "diff")]
+        require_equal: bool,
     },
     /// Pre-warm the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`)
     /// using the exact same host device limits and cache key as `larp run`.
@@ -250,6 +276,13 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     larp_core::logging::init();
+    struct LogFlushGuard;
+    impl Drop for LogFlushGuard {
+        fn drop(&mut self) {
+            larp_core::logging::flush();
+        }
+    }
+    let _log_flush = LogFlushGuard;
     if larp_core::host::on_macos() {
         tracing::info!("host: {}", larp_core::host::describe());
     }
@@ -283,10 +316,17 @@ fn main() -> Result<()> {
     ))]
     std::hint::black_box("VODKA-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        build = std::hint::black_box(BUILD_ID),
+        "vodka build"
+    );
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        larp_core::logging::flush();
+        error.exit()
+    });
     match cli.command {
         #[cfg(feature = "replay")]
         Command::ReplayTables { capture, out, iterations, workers } => {
@@ -316,11 +356,16 @@ fn main() -> Result<()> {
         } => shader::run(paths, verbose || disasm, disasm),
         Command::Translate {
             paths,
+            digests,
+            profile,
             validate,
             pipelines,
             list,
             jobs,
         } => {
+            if let (Some(out), Some(profile)) = (digests, profile) {
+                return translate::digests::run(paths, &out, &profile, validate, jobs);
+            }
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
@@ -331,6 +376,14 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
+        Command::ShaderManifest { paths, out, check, jobs, worker } => {
+            if let Some(profile) = worker {
+                anyhow::ensure!(check, "worker requires --check");
+                return shader_manifest::check_profile(&paths, &profile, jobs.unwrap_or(2), &out).map(|_| ());
+            }
+            shader_manifest::run(paths, out, check, jobs)
+        }
+        Command::ShaderKey { diff, require_equal } => shader_manifest::key(diff, require_equal),
         Command::PrepareShaders {
             paths,
             pipelines,
@@ -361,7 +414,11 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::Nvprofile => {
+            let status = larp_hle::nvprofile::command();
+            larp_core::logging::flush();
+            std::process::exit(status)
+        }
     }
 }
 
@@ -397,6 +454,28 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn digest_flags_are_paired() {
+        for args in [
+            vec!["vodka", "translate", "--profile", "amd"],
+            vec!["vodka", "translate", "--digests", "out"],
+            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--list"],
+            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
+            vec!["vodka", "shader-key", "--require-equal"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        assert!(Cli::try_parse_from(["vodka", "translate", "--digests", "out", "--profile", "amd"]).is_ok());
+    }
+
+    #[test]
+    fn legacy_translate_dispatch_is_unchanged() {
+        let cli = Cli::try_parse_from(["vodka", "translate", "--list", "--pipelines"]).unwrap();
+        assert!(matches!(cli.command, Command::Translate {
+            digests: None, profile: None, list: true, pipelines: true, ..
+        }));
+    }
 
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {

@@ -23,10 +23,12 @@ import {
 } from '../render'
 import { playWhenDone, shadersReady } from '../preparation'
 import { ShaderStats } from '../shaderStats'
+import { renderProfileSelect } from '../profiles'
 import { state } from '../state'
 import { type LogLine, type ProcessKind } from '../types'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
+import { renderFitHint } from '../vram-fit'
 import { firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
 
 function resetLiveMetrics(kind: ProcessKind): void {
@@ -88,7 +90,7 @@ function updateShaderDrawer(): void {
   if (msgEl) {
     if (hasDeterminate) {
       msgEl.textContent = state.shaderStats.compatibility ? t('Translating shaders in compatibility mode')
-        : done >= total ? t('Finishing…') : t('Translating shaders')
+        : done >= total ? t('Finishing…') : t('Preparing shaders')
     } else if (!state.process.message || /^preparing shaders$/i.test(state.process.message.trim()) || /^starting/i.test(state.process.message.trim())) {
       msgEl.textContent = state.firstRunPending ? t('Scanning game shader archives…') : t('Scanning game shader archives (~1–2 min on first pass)…')
     } else {
@@ -226,7 +228,7 @@ function renderQuickGraphicsInner(): string {
       <div class="quick-pair">${control}</div>
       ${note}
     </div>`
-  return `<div class="quick-grid">
+  return `${renderFitHint()}<div class="quick-grid">
     ${row(t('Preset'), preset.hint, preset.control, overrides)}
     ${row(t('Console profile'), t('Series S uses less video memory. Series X shows more detail.'),
       renderSegmentedHtml('option', 'console', state.config.launch.console, [
@@ -277,6 +279,17 @@ function renderPlay(): string {
           <div class="shader-counter"><dt>${tx('Elapsed')}</dt><dd id="shader-c-elapsed">00:00</dd></div>
         </dl>
       </div>
+
+      <section class="quick-card" aria-label="${tx('Settings profile')}">
+        <div class="section-head">
+          <label class="section-title" for="play-profile">${tx('Settings profile')}</label>
+          <button type="button" class="link-btn" data-action="manage-profiles">${tx('Manage profiles')}${icons.arrowRight}</button>
+        </div>
+        <div class="quick-item">
+          <small class="quick-copy quick-hint">${tx('Choose the settings to use next time you play.')}</small>
+          <div class="quick-pair">${renderProfileSelect('play-profile')}</div>
+        </div>
+      </section>
 
       ${!setup ? `<section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -90,6 +91,7 @@ pub struct LaunchOptions {
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
+    /// Zero lets the runtime choose based on the available CPU threads.
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
@@ -103,6 +105,8 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    /// Restore missing rainfall during free roam.
+    pub rain_fix: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -113,6 +117,41 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+}
+
+impl LaunchOptions {
+    /// Strips machine- and user-local fields (DLL path, DLC entitlements,
+    /// language, mod/debug/window preferences) so shared profiles carry only
+    /// portable graphics and input tuning.
+    pub(crate) fn portable(&self) -> Self {
+        let defaults = Self::default();
+        Self {
+            mfg_unlocker: defaults.mfg_unlocker,
+            ultimate_edition: defaults.ultimate_edition,
+            vice_city_pack: defaults.vice_city_pack,
+            game_language: defaults.game_language,
+            disable_native_mods: defaults.disable_native_mods,
+            auto_minimize: defaults.auto_minimize,
+            gpu_crash_diagnostics: defaults.gpu_crash_diagnostics,
+            ..self.clone()
+        }
+    }
+
+    /// Re-applies this machine's local and DLC fields onto a selected or
+    /// imported profile so switching/deleting never drops entitlements or
+    /// overwrites local paths.
+    pub(crate) fn with_local_from(&self, local: &Self) -> Self {
+        Self {
+            mfg_unlocker: local.mfg_unlocker.clone(),
+            ultimate_edition: local.ultimate_edition,
+            vice_city_pack: local.vice_city_pack,
+            game_language: local.game_language.clone(),
+            disable_native_mods: local.disable_native_mods,
+            auto_minimize: local.auto_minimize,
+            gpu_crash_diagnostics: local.gpu_crash_diagnostics,
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for LaunchOptions {
@@ -130,7 +169,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             prepare_mode: "full".into(),
             perf_overlay: false,
@@ -143,6 +182,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            rain_fix: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
@@ -178,13 +218,19 @@ fn default_language() -> String {
 }
 
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
+    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ja", "ko",
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
     "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",
     "pl-PL", "ko-KR", "zh-CN", "zh-TW",
 ];
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct SettingsProfile {
+    pub launch: LaunchOptions,
+    pub settings: settings::Values,
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -193,6 +239,10 @@ pub struct Config {
     pub(crate) linux: crate::platform::Options,
     pub paths: Paths,
     pub launch: LaunchOptions,
+    // The active profile lives in launch + settings.ini. Only inactive copies go in profiles.
+    #[serde(rename = "activeProfile", alias = "active_profile")]
+    pub active_profile: String,
+    pub profiles: BTreeMap<String, SettingsProfile>,
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
@@ -207,6 +257,8 @@ impl Default for Config {
             linux: Default::default(),
             paths: Paths::default(),
             launch: LaunchOptions::default(),
+            active_profile: "Default".into(),
+            profiles: BTreeMap::new(),
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
@@ -216,7 +268,27 @@ impl Default for Config {
 
 impl Config {
     pub fn initial(base: &Path) -> Self {
-        crate::platform::initial(base)
+        let mut config = crate::platform::initial(base);
+        config.migrate_profiles();
+        config
+    }
+
+    pub(crate) fn migrate_profiles(&mut self) -> bool {
+        if self.active_profile != "Default" {
+            return false;
+        }
+        // Do not rewrite an untouched legacy config just to add profile metadata.
+        let data = &self.paths.data_dir;
+        let customized = self.launch.portable() != LaunchOptions::default()
+            || (!data.as_os_str().is_empty()
+                && settings::load(data).map_or(true, |values| !values.is_empty()));
+        if customized {
+            self.active_profile = (1..)
+                .map(|index| format!("Profile {index}"))
+                .find(|name| !self.profiles.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                .expect("a free profile name");
+        }
+        customized
     }
 
     /// Read saved settings without migrating anything. Updates use this while they
@@ -245,9 +317,9 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
-                let clamped = config.launch.subrender_workers.clamp(5, 8);
-                if clamped != config.launch.subrender_workers {
-                    config.launch.subrender_workers = clamped;
+                let workers = config.launch.subrender_workers;
+                if workers != 0 && !(5..=8).contains(&workers) {
+                    config.launch.subrender_workers = workers.clamp(5, 8);
                     dirty = true;
                 }
                 if config.launch.rt != "hardware" {
@@ -262,7 +334,7 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if dirty {
+                if config.migrate_profiles() || dirty {
                     let _ = config.save(base);
                 }
                 Ok(config)
@@ -345,8 +417,8 @@ impl Config {
             "Choose a supported shader preparation mode"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            matches!(options.subrender_workers, 0 | 5..=8),
+            "Choose Auto to match your CPU or select 5 to 8 rendering threads."
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),
@@ -390,7 +462,14 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 fn is_in_source_tree(path: &Path) -> bool {
-    path.ancestors().any(|dir| dir.join(".larp-root").is_file())
+    // Test fixtures can live under the checkout when TMP is on the build drive.
+    // Still check markers inside each fixture, including the path picker contract.
+    #[cfg(test)]
+    let temp = env::temp_dir().canonicalize().ok();
+    let mut ancestors = path.ancestors();
+    #[cfg(test)]
+    let mut ancestors = ancestors.by_ref().take_while(|dir| Some(*dir) != temp.as_deref());
+    ancestors.any(|dir| dir.join(".larp-root").is_file())
 }
 
 pub fn writable_dir(path: &Path) -> Result<PathBuf> {
@@ -592,6 +671,43 @@ mod tests {
     }
 
     #[test]
+    fn seeds_default_for_new_users_and_preserves_legacy_settings_in_profile_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().active_profile, "Default");
+        let data = dir.path().join("data");
+        let path = settings::path(&data);
+        settings::atomic_write(&path, b"[picture]\nupscaler = dlss\n").unwrap();
+        let legacy = serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
+        fs::write(dir.path().join("launcher-config.json"), legacy.to_string()).unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.active_profile, "Profile 1");
+        assert!(loaded.launch.vsync);
+        assert!(!loaded.profiles.contains_key("Default"));
+        assert_eq!(settings::load(&data).unwrap()["upscaler"], "dlss");
+        assert_eq!(Config::load(dir.path()).unwrap(), loaded);
+    }
+
+    #[test]
+    fn migrates_launch_or_ini_customizations_independently_and_skips_local_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let file = base.join("launcher-config.json");
+        let data = base.join("data");
+        for (launch, ini, expected) in [
+            (serde_json::json!({"mfgUnlocker":"local.dll"}), "", "Default"),
+            (serde_json::json!({"mipBias":-0.5}), "", "Profile 1"),
+            (serde_json::json!({}), "frame_warp = on\n", "Profile 1"),
+        ] {
+            settings::atomic_write(&settings::path(&data), ini.as_bytes()).unwrap();
+            fs::write(&file, serde_json::json!({"paths":{"dataDir":data},"launch":launch}).to_string()).unwrap();
+            let loaded = Config::load(base).unwrap();
+            assert_eq!(loaded.active_profile, expected);
+            assert_eq!(Config::load(base).unwrap(), loaded);
+        }
+    }
+
+    #[test]
     fn dlss_int8_defaults_to_off_and_validates_modes() {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
@@ -623,6 +739,7 @@ mod tests {
             ("{}", "auto"),
             (r#"{"language":"en"}"#, "en"),
             (r#"{"language":"ar"}"#, "ar"),
+            (r#"{"language":"ja"}"#, "ja"),
             (r#"{"language":"unknown"}"#, "auto"),
         ] {
             fs::write(&path, json).unwrap();
@@ -678,6 +795,7 @@ mod tests {
     fn config_round_trips_paths_launch_and_palette() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::initial(dir.path());
+        config.active_profile = "Profile 1".into();
         config.launch.resolution = "2560x1440".into();
         config.launch.card_budget = Some(6144);
         config.theme.preset = "paper".into();

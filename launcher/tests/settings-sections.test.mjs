@@ -5,8 +5,10 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
-import { launchFields, pathFields, percentageKeys, percentageSlider } from '../src/controls.ts'
-import { setLanguage, t } from '../src/i18n.ts'
+import {
+  dualsenseFields, friendlyDescriptions, launchFields, pathFields, percentageKeys, percentageSlider, segmentedTitleControls,
+} from '../src/controls.ts'
+import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
 import {
   actionContexts, bindingChanged, bindingConflicts, bindingDefaults, defaultKeys, resetBinding,
 } from '../src/pages/settings/bindings.ts'
@@ -17,13 +19,13 @@ registerHooks({
   },
 })
 const { settingsSections, startOnly } = await import('../src/pages/settings/sections.ts')
+const { renderChoices } = await import('../src/ui.ts')
 const { highlighted, matchesTerms, searchAliases, searchTerms } = await import('../src/pages/settings/search.ts')
 const rust = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const bindings = rust('../src-tauri/src/bindings.rs')
 const title = rust('../../crates/larp-game/src/settings.rs')
 const singles = JSON.parse(bindings.match(/const SINGLE_KEY_ACTIONS:[^=]+= &(\[[^;]+\]);/)[1].replace(/,\s*\]/, ']'))
 const regular = [...title.matchAll(/key: "([^"]+)"[\s\S]*?target: ([^,\n]+)[\s\S]*?when: When::(\w+)/g)]
-  .filter(([, , target]) => target !== 'Target::FrameWarp')
 const raw = [...title.matchAll(/untested\("([^"]+)".*When::(\w+)/g)]
 const definitions = [
   ...regular.map(([, key]) => ({ key, advanced: false })),
@@ -52,11 +54,51 @@ test('each editable launcher, title, path and binding setting has exactly one se
   ].sort())
 })
 
+test('Game pairs the experimental rain toggle with its live F10 override', () => {
+  const game = settingsSections(definitions).find(s => s.id === 'game')
+  const toggle = launchFields.find(f => f.key === 'rainFix')
+  assert.equal(toggle.label, 'Rain Fix (Experimental)')
+  assert.equal(toggle.control, 'toggle')
+  assert.ok(game.keys.includes('rainFix'))
+  assert.ok(game.keys.includes('rain_fix'))
+  assert.equal(regular.find(m => m[1] === 'rain_fix')[3], 'Now')
+})
+
+const stickKeys = ['left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']
+
+test('Controller lists each live stick setting exactly once after DualSense', () => {
+  const sections = settingsSections(definitions)
+  assert.deepEqual(sections.find(s => s.id === 'controller').keys, [...dualsenseFields, ...stickKeys])
+  for (const key of stickKeys) {
+    assert.equal(sections.flatMap(s => s.keys).filter(k => k === key).length, 1, key)
+    assert.equal(regular.find(m => m[1] === key)[3], 'Now', key)
+  }
+})
+
+test('both curve controls select Linear for missing and explicit linear values', () => {
+  for (const key of ['left_stick_curve', 'right_stick_curve']) {
+    const options = segmentedTitleControls[key]
+    assert.deepEqual(options.map(o => [o.value, o.label]), [['default', 'Linear'], ['quadratic', 'Quadratic']])
+    for (const value of ['default', 'linear', 'quadratic']) {
+      const html = renderChoices('setting', key, key, value, options)
+      const selected = [...html.matchAll(/aria-checked="true"[^>]*>([^<]+)<\/button>/g)]
+      assert.deepEqual(selected.map(m => m[1]), [value === 'quadratic' ? 'Quadratic' : 'Linear'], key + ' ' + value)
+    }
+  }
+})
+
 test('percentage sliders round-trip all runtime choices, including irregular steps and 100% defaults', () => {
-  assert.deepEqual([...percentageKeys].sort(), ['crowd_density', 'draw_scale', 'panel_scale', 'traffic_density'])
+  assert.deepEqual([...percentageKeys].sort(), [
+    'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
+  ])
   for (const key of percentageKeys) {
     const name = title.split('key: "' + key + '"')[1].match(/choices: (\w+)/)[1]
     const choices = [...title.split('const ' + name + ':')[1].split('];')[0].matchAll(/c\("(\d+%)"/g)].map(m => m[1])
+    if (key.endsWith('_stick_sensitivity')) {
+      assert.deepEqual(choices, [
+        '25%', '50%', '60%', '70%', '80%', '90%', '100%', '110%', '120%', '130%', '140%', '150%', '175%', '200%',
+      ], key)
+    }
     assert.ok(choices.length >= 5)
     for (const [index, value] of choices.entries()) {
       const slider = percentageSlider(choices, value)
@@ -72,6 +114,31 @@ test('percentage sliders round-trip all runtime choices, including irregular ste
   }
 })
 
+test('all 13 catalogs and English fallback cover the eight stick messages', async () => {
+  globalThis.document = { documentElement: {} }
+  const messages = new Set(stickKeys.flatMap(key => [
+    regular.find(m => m[1] === key)[0].match(/label: "([^"]+)"/)[1],
+    friendlyDescriptions[key],
+    ...(segmentedTitleControls[key] ?? []).map(o => o.label),
+  ]))
+  assert.equal(messages.size, 8)
+  const locales = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => code !== 'auto' && code !== 'en')
+  assert.equal(new Set(locales).size, 13)
+  try {
+    for (const code of locales) {
+      const catalog = (await import('../src/locales/' + code + '.ts')).default
+      await setLanguage(code, null)
+      for (const message of messages) {
+        assert.ok(catalog[message]?.trim(), code + ' missing ' + message)
+        assert.equal(t(message), catalog[message], code + ' ' + message)
+      }
+    }
+  } finally {
+    await setLanguage('en', null)
+  }
+  for (const message of messages) assert.equal(t(message), message)
+})
+
 test('search combines translated and source hints, keys, raw settings, and safely highlighted punctuation', async () => {
   globalThis.document = { documentElement: {} }
   await setLanguage('de', null)
@@ -84,6 +151,28 @@ test('search combines translated and source hints, keys, raw settings, and safel
   assert.equal(highlighted('A+B <b> a+b', searchTerms('a+b')), '<mark>A+B</mark> &lt;b&gt; <mark>a+b</mark>')
   assert.equal(highlighted('<script>', searchTerms('<')), '<mark>&lt;</mark>script&gt;')
   await setLanguage('en', null)
+})
+
+test('both DLSS 5 spellings find neural rendering and its resolution in every language', async () => {
+  globalThis.document = { documentElement: {} }
+  const scale = { label: 'Neural Rendering resolution' }
+  try {
+    for (const [language] of LAUNCHER_LANGUAGES) {
+      if (language === 'auto') continue
+      await setLanguage(language, null)
+      for (const query of ['DLSS5', 'dlss5', 'DLSS 5']) {
+        for (const key of ['neural_rendering', 'neural_rendering_scale']) {
+          assert.ok(matchesTerms(searchAliases(key), searchTerms(query)), [language, key, query].join(' '))
+        }
+      }
+      const aliases = searchAliases('neural_rendering_scale', scale)
+      assert.ok(matchesTerms(aliases, searchTerms('DLSS5 resolution')))
+      assert.ok(matchesTerms(aliases, searchTerms('DLSS 5 ' + t(scale.label))))
+      assert.ok(!matchesTerms(searchAliases('frame_generation'), searchTerms('DLSS5')))
+    }
+  } finally {
+    await setLanguage('en', null)
+  }
 })
 
 test('binding row defaults exactly match Rust, with the non-editable enabled flag left untouched', () => {

@@ -1,7 +1,7 @@
 import { editRunner, resolvePendingImport, runRunnerAction } from './runner-actions'
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
-import { fovSetting, percentageKeys, titleSwitchOff } from './controls'
+import { fovSetting, hdrSliderFields, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
@@ -76,6 +76,7 @@ import {
   updateSystemBadge,
   updateTopbarLiveChip,
 } from './shell'
+import { editProfile, profileEditBlocked, showProfileEditor } from './profiles'
 import { state } from './state'
 import {
   type Bootstrap,
@@ -100,6 +101,9 @@ import './shell.css'
 function wireEvents(): void {
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
+
+    const profileForm = el('new-profile')
+    if (profileForm && !target.closest('#profile-controls')) profileForm.hidden = true
 
     if (target.id === 'drawer-backdrop') {
       setPaletteOpen(false)
@@ -199,10 +203,36 @@ function wireEvents(): void {
     }
   })
 
+  app.addEventListener('focusout', event => {
+    const form = el('new-profile')
+    if (!state.editingProfile && form?.contains(event.target as Node) && !form.contains(event.relatedTarget as Node | null)) {
+      form.hidden = true
+    }
+  })
+
+  app.addEventListener('submit', event => {
+    const form = event.target as HTMLFormElement
+    if (form.id !== 'new-profile') return
+    event.preventDefault()
+    const input = el<HTMLInputElement>('profile-name')
+    if (input) void editProfile({ kind: form.dataset.kind === 'rename' ? 'rename' : 'create', name: input.value })
+  })
+
   app.addEventListener('change', event => {
     if (state.updateInstalling) return
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.runnerField) {
+    if (target.dataset.profileSelect !== undefined) {
+      const form = el('new-profile')
+      if (target.value) {
+        if (form) form.hidden = true
+        void editProfile({ kind: 'select', name: target.value })
+      } else {
+        target.value = state.config.activeProfile
+        if (profileEditBlocked()) return
+        if (target.id === 'play-profile') selectTab('Settings')
+        showProfileEditor('create')
+      }
+    } else if (target.dataset.runnerField) {
       void editRunner(target.dataset.runnerField, target.value).catch(error => setNotice(error, true))
     } else if (target.dataset.mod && target instanceof HTMLInputElement) {
       const action: ModChange = JSON.parse(decodeURIComponent(target.dataset.mod))
@@ -267,7 +297,7 @@ function wireEvents(): void {
         const steps = ['off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1']
         saveTitleSetting(key, steps[idx] ?? 'default', undefined, 180)
         syncSliderInPlace(key)
-      } else if (key === 'first_person_fov') {
+      } else if (key === 'first_person_fov' || hdrSliderFields.includes(key)) {
         saveTitleSetting(key, fovSetting(state.definitions.get(key)?.choices ?? [], idx), undefined, 180)
         syncSliderInPlace(key)
       } else if (percentageKeys.has(key)) {
@@ -336,6 +366,13 @@ function wireEvents(): void {
       }
 
       if (event.key === 'Escape' && document.querySelector('.action-menu:popover-open')) return
+      const profileForm = el('new-profile')
+      if (event.key === 'Escape' && profileForm && !profileForm.hidden) {
+        event.preventDefault()
+        profileForm.hidden = true
+        el('settings-profile')?.focus()
+        return
+      }
       if (handleSettingsShortcut(event)) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()

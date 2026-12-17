@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { advancedEngineFields, graphicsTabFields, postfxFields, upscalingTabFields, worldFields } from '../src/controls.ts'
+import { advancedEngineFields, graphicsTabFields, hdrSliderFields, postfxFields, upscalingTabFields, worldFields } from '../src/controls.ts'
 import { ShaderStats } from '../src/shaderStats.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 
@@ -24,7 +24,7 @@ function fixture(nvidia = true) {
   const elements = {}
   const writes = []
   const state = {
-    advancedEngineFields, graphicsTabFields, postfxFields, upscalingTabFields, worldFields, elements, writes,
+    advancedEngineFields, graphicsTabFields, hdrSliderFields, postfxFields, upscalingTabFields, worldFields, elements, writes,
     ready: true, hardwarePending: false, values: { frame_rate: '40' }, pendingSettingWrites: {},
     config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache' } },
     shaderStats: new ShaderStats(), telemetry: { startedAt: 1000 }, Date: { now: () => 11000 },
@@ -129,6 +129,44 @@ test('cancelling, failure, compatibility, incomplete output and changed paths ne
     assert.equal(s.playWhenDone(), false)
     assert.equal(s.shadersReady(), false)
   }
+})
+
+test('shader drawer distinguishes preparation, compatibility translation and finishing', () => {
+  const s = fixture()
+  s.firstRunPending = false
+  const drawer = {}, message = {}, cached = {}, result = {}, summary = {}
+  Object.assign(s.elements, {
+    'shader-drawer': drawer, 'shader-msg': message, 'shader-c-cached': cached,
+    'shader-result': result, 'shader-result-text': summary,
+  })
+  s.process = { kind: 'shaders', active: true }
+  const log = text => {
+    assert.ok(s.shaderStats.ingest(text))
+    s.updateShaderDrawer()
+  }
+  log('PROGRESS 2/5')
+  assert.equal(drawer.hidden, false)
+  assert.equal(message.textContent, 'Preparing shaders')
+  assert.doesNotMatch(cached.textContent, /[0-9%]/)
+  log('PROGRESS 5/5')
+  assert.equal(message.textContent, 'Finishing…')
+  log('prepared 5/5 shaders (3 cached, 2 newly translated, 3 pipelines, 0 skipped)')
+  assert.equal(cached.textContent, '3')
+  s.process.active = false
+  s.shaderResult = { interrupted: false }
+  s.updateShaderDrawer()
+  assert.equal(drawer.hidden, true)
+  assert.equal(result.hidden, false)
+  assert.match(summary.textContent, /Cached 3 · Newly translated 2/)
+
+  s.process = { kind: 'shaders', active: true }
+  s.shaderResult = undefined
+  s.shaderStats = new ShaderStats()
+  log('programs 2 translated of 5')
+  assert.equal(message.textContent, 'Translating shaders in compatibility mode')
+  s.process = { kind: 'play', active: true }
+  s.updateShaderDrawer()
+  assert.equal(drawer.hidden, true)
 })
 
 test('footer has no idle status, can cancel with missing data, and estimates remaining time off Play', () => {

@@ -931,18 +931,169 @@ fn worker_threads(
 }
 
 mod discovery;
+mod journal;
+pub(crate) mod digests;
 mod prepare;
+pub(crate) use journal::{activate_startup_journal, install_startup_journal};
 pub use prepare::{PrepareMode, prepare_shaders};
 
-fn input_files(paths: &[PathBuf]) -> impl Iterator<Item = walkdir::DirEntry> {
-    paths.iter().flat_map(walkdir::WalkDir::new).filter_map(Result::ok).filter(|entry| {
+// Adapted from readmet3xt-lab/Beer-by-Foxhound 3a862ed (GPL-3.0-or-later).
+#[derive(Default)]
+struct Skipped(BTreeMap<String, (usize, Vec<String>)>);
+
+impl Skipped {
+    const EXAMPLES: usize = 8;
+    const REASONS: usize = 40;
+
+    fn add(&mut self, error: &str, hash: blake3::Hash) {
+        let reason = error
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .map(|c| if c.is_ascii_digit() { '#' } else { c })
+            .collect();
+        let (count, examples) = self.0.entry(reason).or_default();
+        *count += 1;
+        // Keep the smallest hashes regardless of worker completion order.
+        let hex = hash.to_hex();
+        let name = &hex[..16];
+        if let Err(at) = examples.binary_search_by(|s| s.as_str().cmp(name))
+            && at < Self::EXAMPLES
+        {
+            examples.insert(at, name.to_owned());
+            examples.truncate(Self::EXAMPLES);
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut reasons: Vec<_> = self.0.iter().collect();
+        // Stable sort preserves the map's alphabetical order for ties.
+        reasons.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+        let mut lines: Vec<_> = reasons
+            .iter()
+            .take(Self::REASONS)
+            .map(|(why, (count, examples))| {
+                let more = if *count > examples.len() { ", ..." } else { "" };
+                format!("skipped      {count} x {why} ({}{more})", examples.join(", "))
+            })
+            .collect();
+        if reasons.len() > Self::REASONS {
+            lines.push(format!("skipped      and {} more reasons", reasons.len() - Self::REASONS));
+        }
+        lines
+    }
+}
+
+// Adapted from @fantastic-candy (#3028). Resolve only the explicit roots.
+// WalkDir still owns link traversal and reports entries in the original spelling.
+fn input_files<'a>(paths: &'a [PathBuf], cache: Option<&Path>) -> impl Iterator<Item = walkdir::DirEntry> + 'a {
+    let cache = cache.and_then(|dir| dir.canonicalize().ok());
+    paths.iter().flat_map(move |root| {
+        let skip = cache.as_ref().and_then(|cache| nested_output(root, cache));
+        walkdir::WalkDir::new(root).into_iter().filter_entry(move |entry| {
+            entry.depth() == 0 || !entry.file_type().is_dir() || skip.as_ref().is_none_or(|skip| {
+                let mut parts = skip.components();
+                !entry.path().components().all(|part| parts.next().is_some_and(|p| same_component(part, p)))
+                    || parts.next().is_some()
+            })
+        })
+    }).filter_map(Result::ok).filter(|entry| {
         entry.file_type().is_file() && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE)
     })
+}
+
+fn nested_output(root: &Path, resolved_cache: &Path) -> Option<PathBuf> {
+    let canonical = root.canonicalize().ok()?;
+    let mut tail = resolved_cache.components();
+    for part in canonical.components() {
+        if !same_component(part, tail.next()?) {
+            return None;
+        }
+    }
+    let tail = tail.as_path();
+    (!tail.as_os_str().is_empty()).then(|| root.join(tail))
+}
+
+fn same_component(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    #[cfg(not(windows))]
+    { a == b }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let (a, b) = (a.as_os_str(), b.as_os_str());
+        if a == b || (a.is_ascii() && b.is_ascii()) {
+            return a.eq_ignore_ascii_case(b);
+        }
+        unsafe extern "system" {
+            fn CompareStringOrdinal(a: *const u16, na: i32, b: *const u16, nb: i32, ignore_case: i32) -> i32;
+        }
+        let a: Vec<_> = a.encode_wide().collect();
+        let b: Vec<_> = b.encode_wide().collect();
+        // SAFETY: both buffers cover the indicated counts of UTF-16 units.
+        unsafe { CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1) == 2 }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_output_maps_back_to_the_walks_junction_spelling() {
+        use std::os::windows::fs::MetadataExt;
+        // Use existing junctions read-only. Creating reparse points may be
+        // unavailable on Wine or forbidden by the volume hosting TEMP.
+        for (base, link, child) in [
+            ("USERPROFILE", ".cargo", "bin"),
+            ("SystemDrive", r"\Users\All Users", "Microsoft"),
+        ] {
+            let Some(parent) = std::env::var_os(base) else { continue };
+            let alias = PathBuf::from(parent).join(link);
+            if !std::fs::symlink_metadata(&alias).is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
+                continue;
+            }
+            let Ok(target) = alias.join(child).canonicalize() else { continue };
+            assert_eq!(nested_output(&alias, &target), Some(alias.join(child)));
+        }
+    }
+
+    #[test]
+    fn skipped_groups_offsets_and_sorts_by_count_then_reason() {
+        let mut skipped = Skipped::default();
+        assert!(skipped.lines().is_empty());
+        skipped.add("unknown stage", blake3::hash(b"a"));
+        skipped.add("opcode 12 at 40\nextra detail", blake3::hash(b"b"));
+        skipped.add("opcode 15 at 96", blake3::hash(b"c"));
+        skipped.add("missing entry", blake3::hash(b"d"));
+        let lines = skipped.lines();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("skipped      2 x opcode ## at ## ("));
+        assert!(lines[1].starts_with("skipped      1 x missing entry ("));
+        assert!(lines[2].starts_with("skipped      1 x unknown stage ("));
+    }
+
+    #[test]
+    fn skipped_caps_reasons_and_selects_the_same_sorted_hashes_in_any_order() {
+        let mut skipped = Skipped::default();
+        let mut hashes: Vec<_> = (0u8..12).map(|n| blake3::hash(&[n])).collect();
+        hashes.sort_by_key(|h| *h.as_bytes());
+        for &hash in hashes.iter().rev() {
+            skipped.add("common", hash);
+        }
+        for ch in 'A'..='Z' {
+            for prefix in ["left", "right"] {
+                skipped.add(&format!("{prefix} {ch}"), blake3::hash(&[ch as u8]));
+            }
+        }
+        let lines = skipped.lines();
+        let names: Vec<_> = hashes[..8].iter().map(|h| h.to_hex()[..16].to_owned()).collect();
+        assert_eq!(lines[0], format!("skipped      12 x common ({}, ...)", names.join(", ")));
+        assert_eq!(lines.len(), 41);
+        assert_eq!(lines[40], "skipped      and 13 more reasons");
+    }
 
     /// Stands in for the host device: counts how many are made.
     struct Device(u32);

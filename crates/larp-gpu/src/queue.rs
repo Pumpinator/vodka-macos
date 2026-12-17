@@ -259,7 +259,7 @@ fn submit_cut(this: This, lists: &[This]) {
         let named: Vec<String> = lists
             .iter()
             .map(|&l| match crate::list::host_list(l) {
-                Some(h) => format!("{:#x}", std::ptr::from_ref(h) as usize),
+                Some(h) => format!("{:#x}", std::ptr::from_ref(&*h) as usize),
                 None => format!("title {l:?}"),
             })
             .collect();
@@ -279,13 +279,10 @@ fn submit_cut(this: This, lists: &[This]) {
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
         let (taken, order) = crate::list::detach(&lists[..first]);
+        crate::list::mark_sent(&taken, &order);
         host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
     } else if first > 0 && !late {
-        let now: Vec<_> = lists[..first]
-            .iter()
-            .flat_map(|&l| crate::list::host_lists_of(l))
-            .collect();
-        host.execute(&now);
+        execute_borrowed(host, &lists[..first]);
         // They have run: their descriptor tables' slots are free again, as
         // on the path without cuts ([`execute`]). This path replaced that
         // one without the call, so the lists that run at once kept their
@@ -368,6 +365,7 @@ impl Ahead {
             (Vec::new(), self.head)
         };
         for (taken, order) in now {
+            crate::list::mark_sent(&taken, &order);
             host.execute_late(taken, order, self.to, [0; 2]);
         }
         let mut pushed = false;
@@ -577,6 +575,7 @@ fn drain_held(all: bool) {
                             // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
+                            crate::list::mark_sent(&lists, &order);
                             host.execute_late(lists, order, crate::queues::for_kind(kind), after);
                         } else {
                             let _ = after;
@@ -585,6 +584,7 @@ fn drain_held(all: bool) {
                                     order.iter().map(|&i| lists[i].host()).collect();
                                 match crate::host::host() {
                                     Some(host) => {
+                                        crate::list::mark_sent(&lists, &order);
                                         host.execute(&runs);
                                         true
                                     }
@@ -788,6 +788,14 @@ extern "system" fn release(this: This) -> u32 {
     left
 }
 
+/// Own every part until the synchronous host wait has finished.
+fn execute_borrowed(host: &crate::host::Host, lists: &[This]) {
+    let borrowed: smallvec::SmallVec<[_; 16]> =
+        lists.iter().flat_map(|&list| crate::list::host_lists_of(list)).collect();
+    let runs: smallvec::SmallVec<[_; 16]> = borrowed.iter().map(std::ops::Deref::deref).collect();
+    host.execute(&runs);
+}
+
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
@@ -832,7 +840,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             let named: Vec<String> = lists
                 .iter()
                 .map(|&l| match crate::list::host_list(l) {
-                    Some(h) => format!("{:#x}", std::ptr::from_ref(h) as usize),
+                    Some(h) => format!("{:#x}", std::ptr::from_ref(&*h) as usize),
                     None => format!("title {l:?}"),
                 })
                 .collect();
@@ -841,11 +849,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         if kept {
             return;
         }
-        let host_lists: Vec<_> = lists
-            .iter()
-            .flat_map(|&l| crate::list::host_lists_of(l))
-            .collect();
-        host.execute(&host_lists);
+        execute_borrowed(host, lists);
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.
@@ -1142,6 +1146,7 @@ extern "system" fn present(
     // still held a submission at a present" (once).
     release_held(true, Releaser::Present);
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let total_draws = crate::draw::drawn();
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         let (drawn, dispatched) = {
@@ -1149,7 +1154,7 @@ extern "system" fn present(
             static DISPATCHED: AtomicU64 = AtomicU64::new(0);
             let since = |last: &AtomicU64, now: u64| now - last.swap(now, Ordering::Relaxed);
             (
-                since(&DRAWN, crate::draw::drawn()),
+                since(&DRAWN, total_draws),
                 since(&DISPATCHED, crate::draw::dispatched()),
             )
         };
@@ -1166,7 +1171,8 @@ extern "system" fn present(
             tracing::debug!(hits, misses, "shaders: from the cache and translated so far");
         }
     }
-    crate::capture::frame_drew(frame, crate::draw::drawn());
+    let world = crate::draw::presented(total_draws);
+    crate::capture::frame_drew(frame, world);
     #[cfg(feature = "diagnostics")]
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
@@ -1210,7 +1216,7 @@ extern "system" fn present(
             let shown = host.present(&texture, &over, frame);
             crate::reflex::present_end(reflex);
             #[cfg(feature = "diagnostics")]
-            blinks(frame, resource, shown);
+            blinks(frame, resource, shown, total_draws);
             #[cfg(not(feature = "diagnostics"))]
             let _ = shown;
         }
@@ -1228,10 +1234,9 @@ extern "system" fn present(
 /// Diagnostics: logs a presented frame that is black after one that was
 /// not, with what was presented and how many draws ran since.
 #[cfg(feature = "diagnostics")]
-fn blinks(frame: u64, resource: This, shown: Option<bool>) {
+fn blinks(frame: u64, resource: This, shown: Option<bool>, drawn: u64) {
     static LAST: std::sync::Mutex<(bool, u64, u64)> = std::sync::Mutex::new((false, 0, 0));
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let drawn = crate::draw::drawn();
     let black = shown.unwrap_or(false);
     let draws = crate::draw::take_frame();
     if black && !last.0 {

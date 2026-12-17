@@ -1,9 +1,8 @@
-//! The Picture page's first-person slider. Preview changes through the
+//! The HDR & FX page's first-person slider. Preview changes through the
 //! camera's live value, saving only on confirmation or mouse release.
 
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use super::{
@@ -136,8 +135,8 @@ pub(super) fn mouse(s: &mut State) -> bool {
     if !mnk::enabled() {
         return false;
     }
-    // SAFETY: read the held bit of the left button, never the press latch.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+    // Read the held bit of the primary button, never the press latch.
+    let down = mnk::os_button_down(1);
     let held = std::mem::replace(&mut slider.held, down);
     if !slider.dragging && (!down || held) {
         return false;
@@ -189,7 +188,7 @@ fn drag(s: &mut State, column: f32, down: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::menu::{Menu, act_on, close, show};
+    use crate::settings::menu::{HDR_FX_PAGE, Menu, act_on, close, show};
     use crate::settings::{file, first_person_fov, parse};
     use larp_game::settings::{SETTINGS, Target};
 
@@ -215,6 +214,7 @@ mod tests {
             }],
             menu: Menu {
                 open: true,
+                page: HDR_FX_PAGE,
                 ..Menu::default()
             },
             manager: None,

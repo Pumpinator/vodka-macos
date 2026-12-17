@@ -45,9 +45,14 @@ fn mac_scatter_round_trip() {
             }
         }
         copies.push(upload(usize::from(deferred), 16, SIZE / 2, 32784));
-        assert!(host.heap_scatter_send(number, &copies, deferred.then_some(&mut batch)));
         if deferred {
-            host.flush_prelude_sends(&mut batch);
+            let mut submitted = host.submitted.lock().unwrap();
+            assert!(host.heap_scatter_send(number, &copies, Some(&mut batch)));
+            host.flush_prelude_sends(&mut submitted, &mut batch);
+        } else {
+            // Without a graphics prelude the host now uses the copy queue.
+            assert!(!host.heap_scatter_send(number, &copies, None));
+            host.copy_send(number, &copies);
         }
         // A subsequent small copy must wait for all preceding scatter writes.
         let tail = [upload(0, 16, 272, 4)];
