@@ -1705,6 +1705,7 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
         return;
     };
     let other = crate::queues::other(queue);
+    let mac = larp_core::host::on_macos();
     let mut seen = ClockMark::Host(0);
     loop {
         let target = {
@@ -1716,9 +1717,11 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
             state.sent[queue].clone()
         };
         let (fence, value) = target.resolve(&clock.host[queue]);
+        // The clock can wake after D3DMetal has already reached this
+        // mark. Avoid a redundant event and Wine wait in that case.
         // SAFETY: the observed fence remains live through the wait.
         unsafe {
-            if fence.SetEventOnCompletion(value, event).is_ok() {
+            if (!mac || fence.GetCompletedValue() < value) && fence.SetEventOnCompletion(value, event).is_ok() {
                 WaitForSingleObject(event, INFINITE);
             }
         }

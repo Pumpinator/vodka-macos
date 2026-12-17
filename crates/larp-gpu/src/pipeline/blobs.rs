@@ -561,12 +561,34 @@ enum Found {
     Damaged,
 }
 
+/// D3DMetal can keep only the warm manifest, returning no driver blobs.
+/// Each blob would be in a two-digit subdirectory. If there are no
+/// directories, avoid a Wine file open for every pipeline. On any scan
+/// error (except an absent root), fall back to reading individual files.
+fn no_blob_buckets(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.all(|entry| entry.and_then(|e| e.file_type()).is_ok_and(|t| t.is_file())),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn skip_disk_reads(dir: &Path) -> bool {
+    // The entries root is fixed for this process. A local write restores
+    // normal reads immediately. Other processes' new blobs, like new warm
+    // index entries, can be picked up on the next launch.
+    static EMPTY: OnceLock<bool> = OnceLock::new();
+    larp_core::host::on_macos() && COUNTS.written.load(Relaxed) == 0 && *EMPTY.get_or_init(|| no_blob_buckets(dir))
+}
+
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
         return Found::Blob(blob.clone(), BlobSource::Queued);
     }
     let Some(dir) = entries() else { return Found::Absent };
+    if skip_disk_reads(dir) {
+        return Found::Absent;
+    }
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
     let bytes = std::fs::read(path_of(dir, name));
@@ -586,6 +608,9 @@ pub(super) fn valid_payload(name: &str) -> bool {
     // Check the file in place without building a second, resident PSO.
     use std::io::Read;
     let Some(dir) = entries() else { return false };
+    if skip_disk_reads(dir) {
+        return false;
+    }
     let Ok(mut file) = std::fs::File::open(path_of(dir, name)) else { return false };
     let mut header = [0u8; HEADER];
     if file.read_exact(&mut header).is_err() || &header[..8] != TAG {
@@ -1265,6 +1290,7 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
         shader_store_failures = summary.shader_store_failures,
         loaded_with_blob = summary.loaded_with_blob,
         made_without = summary.made_without,
+        blob_disk_reads = COUNTS.read.n(),
         no_entry = summary.no_entry,
         damaged = summary.damaged,
         refused = summary.refused,
@@ -1480,6 +1506,23 @@ mod tests {
             assert!(!skipped && !passed);
             assert_eq!(take_last_name().as_deref(), (kind != "compute").then_some("name"));
         }
+    }
+
+    #[test]
+    fn manifest_alone_does_not_require_per_pipeline_reads() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("larp-blob-empty-{}", std::process::id()));
+        assert!(no_blob_buckets(&root));
+        std::fs::create_dir(&root)?;
+        assert!(no_blob_buckets(&root));
+        let manifest = root.join("warm-manifest.bin");
+        std::fs::write(&manifest, b"manifest")?;
+        assert!(no_blob_buckets(&root));
+        let bucket = root.join("0f");
+        std::fs::create_dir(&bucket)?;
+        assert!(!no_blob_buckets(&root));
+        std::fs::remove_dir(&bucket)?;
+        std::fs::remove_file(&manifest)?;
+        std::fs::remove_dir(root)
     }
 
     #[test]

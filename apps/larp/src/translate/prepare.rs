@@ -412,6 +412,11 @@ fn scan_with_interval(
 fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
     let dir = match paths {
         [path] if path.is_dir() => Some(path),
+        // Mac prewarm appends the captured shader history, even on the
+        // first launch. The explicit game still owns the screen effects.
+        [path, history]
+            if history.file_name().is_some_and(|n| n == "created-shaders.bin")
+                && path.join("MicrosoftGame.config").is_file() => Some(path),
         _ => cfg.game_dir.as_ref(),
     };
     let manifest = dir
@@ -911,6 +916,20 @@ mod tests {
         let expected = cfg.data_dir.join("00AB4321/settings.ini");
         assert_eq!(settings_path(&cfg, std::slice::from_ref(&dir)), expected);
         assert_eq!(settings_path(&cfg, &[dir.join("archive.rpf")]), expected);
+        let shader_dir = dir.join("pipelines");
+        let history = shader_dir.join("created-shaders.bin");
+        std::fs::create_dir(&shader_dir)?;
+        assert_eq!(settings_path(&cfg, &[shader_dir.clone(), history.clone()]), expected);
+        let mut cfg = cfg;
+        cfg.game_dir = None;
+        assert_eq!(settings_path(&cfg, &[dir.clone(), history.clone()]), expected);
+        cfg.game_dir = Some(dir.join("other"));
+        assert_eq!(settings_path(&cfg, &[dir.clone(), history]), expected);
+        assert_eq!(
+            settings_path(&cfg, &[dir.clone(), dir.join("archive.rpf")]),
+            cfg.data_dir.join("00000000/settings.ini")
+        );
+        std::fs::remove_dir(shader_dir)?;
         std::fs::remove_file(manifest)?;
         assert_eq!(settings_path(&cfg, &[]), cfg.data_dir.join("00000000/settings.ini"));
         assert!(!cfg.data_dir.exists());
