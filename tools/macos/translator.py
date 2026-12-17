@@ -134,6 +134,8 @@ def main(argv=None):
                         help="synchronize presentation and disable tearing instead of refresh pacing")
     parser.add_argument("--thread-qos", action="store_true",
                         help="request MetalSharp Wine's user-initiated thread QoS for both sides of a pair")
+    parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
+    parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -145,6 +147,9 @@ def main(argv=None):
     mode.add_argument("--play", action="store_true",
                       help="play with your regular save, sound and controller in a private Wine prefix")
     args = parser.parse_args(argv)
+    if (args.fsr4 or args.fsr4_src) and not args.play:
+        parser.error("--fsr4 and --fsr4-src require --play")
+    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play else {}
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")
     history = None
@@ -245,6 +250,7 @@ def main(argv=None):
     (home/"probe.txt").write_text(f"{wine}\n{lib}\n{evidence}")
     env["VODKA_FXC"] = str(fxc)
     if args.play:
+        env.update(fsr4_env)
         # Forward play controls to both prewarm and the title. Keep probes
         # and paired comparisons isolated from these overrides.
         for key, value in os.environ.items():

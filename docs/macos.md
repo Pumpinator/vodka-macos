@@ -32,6 +32,38 @@ The launcher accepts a folder or a renamed executable for the known
 is intended for development with Wine and the graphics libraries already
 configured. Only the launcher reads the saved paths.
 
+### Play options
+
+The 1080p CrossArch preset still uses MetalFX and full prewarming. After a
+shader translator update the first prewarm can take longer while the cache
+is rebuilt. Keep the existing cache.
+
+- During play, the launcher prevents idle display and system sleep until
+  Wine exits. Manual lock and sleep still work. Set `VODKA_KEEP_AWAKE=0`
+  to disable the assertion.
+- On supported builds, **Pause → Game → Exit Game** uses the normal shutdown
+  path. Set `LARP_EXIT_GAME=0` to leave the menu unchanged.
+- See [DualSense effects](dualsense-effects.md) for controller settings.
+  Use `LARP_DS_TRIGGERS=0` to disable the adaptive triggers.
+- To test texture streaming with fewer Wine memory calls, run
+  `LARP_STREAMED_DISCARD=0 ./start-macos.sh --play`. This keeps committed
+  pages resident longer and can increase memory pressure. Omit the variable
+  to return to normal page disposal.
+
+#### Experimental FSR 4
+
+`./start-macos.sh --play --fsr4 full-rg --fsr4-src /path/to/fsr4-native-macos`
+uses a local [FSR 4 checkout](https://github.com/pikandchute/fsr4-native-macos).
+Select a trusted checkout. This runs its build script and loads native code
+from the result. The launcher stages a private copy of D3DMetal and leaves
+the installed runtime in place. The first build can take time. The available
+modes are `full`, `lossy`, `full-rg`, `lite` and `lite-rg`. The two Lite modes
+require separately imported model weights.
+
+This path is experimental. Rendering errors and hangs have been reported.
+Use `--fsr4 off` to return to MetalFX. The standard `--probe` checks the base
+runtime only and does not exercise the FSR 4 model.
+
 ### Switch Pro controller
 
 The USB Switch Pro appeared in Apple's GameController framework even

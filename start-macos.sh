@@ -21,14 +21,25 @@ if [ "${1:-}" = --play ]; then
     output=1080p
     sync=--vsync
     mode=--play
-    case "${1:-}" in
-        '') ;;
-        --4k) output=4k ;;
-        --no-vsync) sync= ;;
-        --check|--probe) mode="$1" ;;
-        *) echo 'Use --play [--4k | --no-vsync | --check | --probe]' >&2; exit 2 ;;
-    esac
-    if [ "$#" -gt 1 ]; then echo "Specify only one play option." >&2; exit 2; fi
+    option=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --fsr4|--fsr4-src)
+                [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+                if [ "$1" = --fsr4 ]; then export VODKA_FSR4="$2"; else export VODKA_FSR4_SRC="$2"; fi
+                shift 2
+                continue ;;
+        esac
+        if [ -n "$option" ]; then echo "Specify only one play option." >&2; exit 2; fi
+        option=$1
+        case "$option" in
+            --4k) output=4k ;;
+            --no-vsync) sync= ;;
+            --check|--probe) mode="$option" ;;
+            *) echo 'Use --play [--4k | --no-vsync | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
+        esac
+        shift
+    done
     set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode"
     if [ "$mode" = --play ]; then
         if ps -axo comm= | grep -qiE '(^|[/\\])vodka\.exe$' ||

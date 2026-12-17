@@ -116,22 +116,6 @@ if [ "${1:-}" = run ] || [ "${1:-}" = prepare-shaders ]; then
         export LARP_UPSCALER="${LARP_UPSCALER:-off}"
         export LARP_FRAME_GENERATION="${LARP_FRAME_GENERATION:-off}"
     fi
-    if [ "${1:-}" = run ] && [ -n "${VODKA_FSR4:-}" ] && [ "$VODKA_FSR4" != off ]; then
-        if [ "$D3DM_ENABLE_METALFX" != 1 ]; then
-            echo "VODKA --fsr4 requires D3DM_ENABLE_METALFX=1." >&2
-            exit 1
-        fi
-        fsr4_env="$(
-            /usr/bin/python3 -B "$ROOT/tools/macos/fsr4.py" \
-                --mode "$VODKA_FSR4" \
-                --gptk "$WINE_LIB" \
-                --home "$LARP_MACOS_HOME" \
-                --resolution "$LARP_RESOLUTION" \
-                --cx-root "${CX_ROOT:-}" \
-                --source "${VODKA_FSR4_SRC:-}"
-        )"
-        eval "$fsr4_env"
-    fi
     # Reuse only a known x64 compiler. Wine's built-in FXC rejects the
     # indirect clamp and the packed-index shader for ray tracing.
     compiler="${VODKA_FXC:-$LARP_MACOS_HOME/bin/d3dcompiler_47.dll}"
@@ -188,5 +172,15 @@ if [ "${1:-}" = run ] && [ "${VODKA_KEEP_AWAKE:-1}" = 1 ] &&
                 break ;;
         esac
     done
+fi
+if [ "${1:-}" = run ] && [ -n "${VODKA_FSR4:-}" ] && [ "$VODKA_FSR4" != off ]; then
+    if [ "$D3DM_ENABLE_METALFX" != 1 ]; then
+        echo "VODKA --fsr4 requires D3DM_ENABLE_METALFX=1." >&2
+        exit 1
+    fi
+    exec /usr/bin/python3 -B "$ROOT/tools/macos/fsr4.py" \
+        --mode "$VODKA_FSR4" --gptk "$WINE_LIB" --home "$LARP_MACOS_HOME" \
+        --resolution "$LARP_RESOLUTION" --cx-root "${CX_ROOT:-}" \
+        --source "${VODKA_FSR4_SRC:-}" -- "$WINE" "$bin/vodka.exe" "$@"
 fi
 exec "$WINE" "$bin/vodka.exe" "$@"

@@ -99,15 +99,67 @@ class Fsr4Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "initializers-lite.bin"):
                 fsr4.ensure_runtime(root, root / "home", (1080,), "lite-rg")
 
+    def test_explicit_source_and_dirty_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            builder = root / "tools/native/build_runtime.py"
+            builder.parent.mkdir(parents=True)
+            builder.write_text("first")
+            self.assertEqual(fsr4.find_source_dir(str(root)), root)
+            with patch.dict(os.environ, VODKA_FSR4_SRC=str(root)):
+                with self.assertRaises(ValueError):
+                    fsr4.find_source_dir(str(root / "missing"))
+            before = fsr4.source_fingerprint(root)
+            builder.write_text("second")
+            changed = fsr4.source_fingerprint(root)
+            self.assertNotEqual(before, changed)
+            weights = root / "build/fsr412_model/initializers-lite.bin"
+            weights.parent.mkdir(parents=True)
+            weights.write_bytes(b"a")
+            first = fsr4.source_fingerprint(root)
+            weights.write_bytes(b"b")
+            self.assertNotEqual(first, fsr4.source_fingerprint(root))
+
+    def test_crossarch_stage_preserves_translator_and_framework(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib = root / "runtime with spaces"
+            ext = lib / "external"
+            fw = ext / "D3DMetal.framework/Versions/A"
+            (fw / "Resources").mkdir(parents=True)
+            (fw / "D3DMetal").write_bytes(b"original")
+            (ext / "libd3dshared.dylib").touch()
+            (ext / "CrossArchitecture.framework").mkdir()
+            unix = lib / "wine/aarch64-unix"
+            unix.mkdir(parents=True)
+            (unix / "d3d12.so").symlink_to("../../external/libd3dshared.dylib")
+            (unix / "libcrossarchitecture.so").write_bytes(b"translator")
+            hook = root / "fixture.dylib"
+            hook.touch()
+            with patch.object(fsr4, "patch_macho_file") as patcher:
+                dest = fsr4.stage_patched_gptk(lib, hook, root / "cache")
+                patcher.assert_called_once()
+            modules = dest / "wine/aarch64-unix"
+            self.assertEqual((modules / "libcrossarchitecture.so").read_bytes(), b"translator")
+            self.assertEqual((modules / "d3d12.so").resolve(), dest / "external/libd3dshared.dylib")
+            self.assertEqual((dest / "external/CrossArchitecture.framework").resolve(),
+                             ext / "CrossArchitecture.framework")
+            exports = fsr4.env_for_mode("full-rg", root, dest, root, current_env={"WINEDLLPATH": "stock"})
+            self.assertEqual(exports["D3DMETAL_RUNTIME_DIR"], str(dest))
+            self.assertEqual(exports["WINEDLLPATH"], str(dest / "wine") + ":stock")
+
     def test_setup_cli_fsr4_env(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
+            builder = root / "tools/native/build_runtime.py"
+            builder.parent.mkdir(parents=True)
+            builder.touch()
             game = root / "game.exe"
             game.write_bytes(b"fixture")
             for name in setup.NEEDED:
                 (root / name).touch()
             for argv, pre_env, expected_fsr4 in [
-                (["--gptk", str(root), "--fsr4", "full-rg"], {}, "full-rg"),
+                (["--gptk", str(root), "--fsr4", "full-rg", "--fsr4-src", str(root)], {}, "full-rg"),
                 (["--gptk", str(root), "--fsr4", "off"], {"VODKA_FSR4": "lossy"}, None),
             ]:
                 with self.subTest(argv=argv), \

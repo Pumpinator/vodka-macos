@@ -52,6 +52,15 @@ class Start(unittest.TestCase):
         self.assertEqual(self.options("--play", "--no-vsync"), [a for a in expected if a != "--vsync"])
         self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--vsync", "--play"])
 
+    def test_fsr4_preserves_play_preset_and_source_path(self):
+        script = self.root/"tools/macos/translator.py"
+        script.write_text("import os,sys,json\nprint(json.dumps([os.environ['VODKA_FSR4'], "
+                          "os.environ['VODKA_FSR4_SRC'], *sys.argv[1:]]))")
+        self.assertEqual(self.options("--play", "--fsr4", "full-rg", "--fsr4-src", "/a b/source"),
+                         ["full-rg", "/a b/source", "crossarch", "--thread-qos", "--output", "1080p",
+                          "--vsync", "--play", "--prewarm"])
+        self.assertEqual(self.invoke("--play", "--fsr4").returncode, 2)
+
     def test_explicit_options_and_custom_profiles_keep_their_route(self):
         self.assertEqual(self.options("--setup"), ["setup.py", "--setup"])
         self.assertEqual(self.options("--compare-runtime", "rosetta", "--check"),

@@ -371,6 +371,17 @@ def compiler(check):
     return dest
 
 
+def fsr4_settings(mode, source):
+    mode = mode or os.getenv("VODKA_FSR4") or "off"
+    if mode == "off":
+        return {}
+    if mode not in FSR4_MODES:
+        raise ValueError("Unknown FSR 4 mode")
+    import fsr4
+    src = fsr4.find_source_dir(source or os.getenv("VODKA_FSR4_SRC"))
+    return {"VODKA_FSR4": mode, "VODKA_FSR4_SRC": str(src)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", nargs="?", help="game folder, executable, MicrosoftGame.config or .rpf")
@@ -398,6 +409,9 @@ def main():
     mode.add_argument("--prewarm", action="store_true", help="compile discoverable shaders, then launch with full pipeline preloading")
     mode.add_argument("--pad-test", action="store_true", help="check Switch Pro input for 15 seconds")
     args = parser.parse_args()
+    if args.fsr4 == "off":
+        os.environ.pop("VODKA_FSR4", None)
+    os.environ.update(fsr4_settings(args.fsr4, args.fsr4_src))
     if args.output == "720p":
         if args.render_mode not in (None, "native"):
             parser.error("720p output requires native rendering. Use --output 1080p for upscaling.")
@@ -464,12 +478,6 @@ def main():
         os.environ["LARP_UPSCALER_SCALE"] = SERIES_S_SCALES["4k"]
     if args.fps:
         os.environ["LARP_FRAME_RATE"] = args.fps
-    if args.fsr4 == "off":
-        os.environ.pop("VODKA_FSR4", None)
-    elif args.fsr4:
-        os.environ["VODKA_FSR4"] = args.fsr4
-    if args.fsr4_src:
-        os.environ["VODKA_FSR4_SRC"] = str(Path(args.fsr4_src).expanduser().resolve())
     console = ["--console", args.console] if args.console else []
     title_args = [] if args.start_mode == "full" else ["--", "-skipToIIS"]
     if args.start_mode == "quick":

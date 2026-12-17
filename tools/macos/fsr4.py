@@ -7,7 +7,6 @@ from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import shutil
 import struct
 import subprocess
@@ -81,24 +80,15 @@ def parse_resolution_tiers(resolution: str) -> tuple[int, ...]:
 
 
 def find_source_dir(explicit: str | None) -> Path:
-    candidates = []
-    if explicit:
-        candidates.append(Path(explicit).expanduser())
-    env_src = os.environ.get("VODKA_FSR4_SRC")
-    if env_src:
-        candidates.append(Path(env_src).expanduser())
-    candidates.extend([
-        Path.home() / "fsr4-native-macos",
-        Path(__file__).resolve().parents[3] / "fsr4-native-macos",
-    ])
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if (resolved / "tools/native/build_runtime.py").is_file():
-            return resolved
-    raise ValueError(
-        "FSR 4 source repo not found. Clone https://github.com/pikandchute/fsr4-native-macos "
-        "to ~/fsr4-native-macos or pass --fsr4-src PATH."
-    )
+    # This directory supplies executable build code. Never guess a different
+    # checkout when an explicit path is missing or invalid.
+    if not explicit:
+        raise ValueError("FSR 4 needs --fsr4-src PATH to a trusted source checkout")
+    src = Path(explicit).expanduser().resolve()
+    builder = src / "tools/native/build_runtime.py"
+    if not builder.is_file() or src not in builder.resolve().parents:
+        raise ValueError(f"Missing local FSR 4 builder inside {src}")
+    return src
 
 
 def has_lite_weights(src: Path) -> bool:
@@ -106,25 +96,15 @@ def has_lite_weights(src: Path) -> bool:
 
 
 def source_fingerprint(src: Path) -> str:
-    head = subprocess.run(
-        ["git", "-C", str(src), "rev-parse", "HEAD"],
-        capture_output=True, text=True, check=False,
-    )
-    status = subprocess.run(
-        ["git", "-C", str(src), "status", "--porcelain", "--untracked-files=no"],
-        capture_output=True, text=True, check=False,
-    )
-    if head.returncode == 0 and head.stdout.strip():
-        h = hashlib.sha256(head.stdout.strip().encode())
-        if status.returncode == 0 and status.stdout:
-            h.update(status.stdout.encode())
-        return h.hexdigest()[:16]
-    # Fallback if not a git checkout: hash key files.
+    # Include uncommitted input bytes and locally imported model weights.
+    # A Git revision or a list of dirty filenames alone can reuse stale code.
     h = hashlib.sha256()
-    for rel in ("tools/native/build_runtime.py", "hook/fsr4_metalfx.m", "src/live/fsr4_live.mm"):
-        p = src / rel
-        if p.is_file():
-            h.update(sha256_file(p).encode())
+    for subdir in ("tools", "src", "hook", "third_party/fsr411", "build/fsr412_model", "build/fsr412_lossy", "build/fsr411_lossy2"):
+        for path in sorted((src / subdir).rglob("*")):
+            if "__pycache__" in path.parts or not path.is_file():
+                continue
+            h.update(os.fsencode(path.relative_to(src)) + b"\0")
+            h.update(bytes.fromhex(sha256_file(path)))
     return h.hexdigest()[:16]
 
 
@@ -139,7 +119,7 @@ def ensure_runtime(src: Path, home: Path, tiers: tuple[int, ...], mode: str) -> 
             "Or benchmark immediately with --fsr4 full-rg, --fsr4 lossy, or --fsr4 full."
         )
     profiles = ["exact-fast", "lossy"]
-    if lite_ready:
+    if spec["needs_lite"]:
         profiles.append("int8-lite")
 
     key_data = "|".join([
@@ -194,17 +174,25 @@ def patch_thin_macho_bytes(data: bytearray, dylib_path: str) -> bool:
 
     first_sect_off = len(data)
     for _ in range(ncmds):
+        if pos + 8 > end:
+            raise ValueError("Mach-O load command header exceeds the command region")
         cmd, cmdsize = struct.unpack_from("<II", data, pos)
         if cmdsize < 8 or pos + cmdsize > end:
             raise ValueError(f"Invalid Mach-O load command size {cmdsize} at {pos}")
         if cmd == LC_LOAD_DYLIB:
+            if cmdsize < 24:
+                raise ValueError("Invalid Mach-O dylib command")
             name_off = struct.unpack_from("<I", data, pos + 8)[0]
             raw = bytes(data[pos + name_off : pos + cmdsize]).split(b"\x00", 1)[0]
             if raw.decode("utf-8", errors="ignore") == dylib_path:
                 return False
         elif cmd == LC_SEGMENT_64:
+            if cmdsize < 72:
+                raise ValueError("Invalid Mach-O segment command")
             segname = bytes(data[pos + 8 : pos + 24]).split(b"\x00", 1)[0]
             nsects = struct.unpack_from("<I", data, pos + 64)[0]
+            if 72 + nsects * 80 > cmdsize:
+                raise ValueError("Mach-O sections exceed the segment command")
             if segname == b"__TEXT":
                 sect_pos = pos + 72
                 for _ in range(nsects):
@@ -214,6 +202,8 @@ def patch_thin_macho_bytes(data: bytearray, dylib_path: str) -> bool:
                     sect_pos += 80
         pos += cmdsize
 
+    if pos != end or first_sect_off >= len(data):
+        raise ValueError("Missing or inconsistent Mach-O text layout")
     path_bytes = dylib_path.encode("utf-8") + b"\x00"
     new_cmdsize = (24 + len(path_bytes) + 7) & ~7
     if end + new_cmdsize > first_sect_off:
@@ -286,7 +276,7 @@ def stage_patched_gptk(gptk_lib: Path, hook_dylib: Path, home: Path) -> Path:
             raise ValueError(f"Missing GPTK component: {needed}")
 
     key_data = "|".join([
-        "v2",
+        "v3",
         sha256_file(orig_shared),
         sha256_file(orig_bin),
         sha256_file(hook_dylib),
@@ -322,8 +312,11 @@ def stage_patched_gptk(gptk_lib: Path, hook_dylib: Path, home: Path) -> Path:
         (ext_dir / "D3DMetal.framework/D3DMetal").symlink_to("Versions/Current/D3DMetal")
         (ext_dir / "D3DMetal.framework/Resources").symlink_to("Versions/Current/Resources")
 
-        # Mirror wine/ so all unix .so modules resolve ../../external/libd3dshared.dylib
-        # to this private patched copy instead of CrossOver's stock D3DMetal.
+        # Preserve CrossArchitecture.framework and unrelated runtime libraries.
+        for sibling in external.iterdir():
+            if sibling.name not in ("libd3dshared.dylib", "D3DMetal.framework"):
+                (ext_dir / sibling.name).symlink_to(sibling)
+        # Only rewire aliases that actually target the original D3DMetal bridge.
         wine_dst = stage / "wine"
         wine_dst.mkdir()
         for arch_dir in orig_wine.iterdir():
@@ -334,7 +327,7 @@ def stage_patched_gptk(gptk_lib: Path, hook_dylib: Path, home: Path) -> Path:
             dst_arch.mkdir()
             if arch_dir.name.endswith("-unix"):
                 for entry in arch_dir.iterdir():
-                    if entry.name.endswith(".so"):
+                    if entry.suffix == ".so" and entry.is_symlink() and entry.resolve() == orig_shared.resolve():
                         (dst_arch / entry.name).symlink_to("../../external/libd3dshared.dylib")
                     else:
                         (dst_arch / entry.name).symlink_to(entry)
@@ -397,6 +390,8 @@ def env_for_mode(mode: str, runtime_dir: Path, staged_gptk: Path, home: Path,
     log_path = env.get("FSR4_HOOK_LOG") or str(home / "fsr4-hook.log")
     exports = {
         "CX_APPLEGPTK_LIBD3DSHARED_PATH": str(staged_gptk / "external/libd3dshared.dylib"),
+        "D3DMETAL_RUNTIME_DIR": str(staged_gptk),
+        "WINEDLLPATH": os.pathsep.join(filter(None, [str(staged_gptk / "wine"), env.get("WINEDLLPATH")])),
         "FSR4_ROOT": str(runtime_dir),
         "FSR4_VERSION": spec["version"],
         "FSR4_PROFILE": spec["profile"],
@@ -420,7 +415,10 @@ def main() -> None:
     parser.add_argument("--cx-root", default="", help="optional CrossOver CX_ROOT to mirror privately")
     parser.add_argument("--resolution", default="1920x1080")
     parser.add_argument("--source", default="")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if len(args.command) < 2 or args.command[0] != "--":
+        parser.error("expected -- WINE EXE ...")
 
     src = find_source_dir(args.source or None)
     home = args.home.expanduser().resolve()
@@ -438,12 +436,12 @@ def main() -> None:
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         f.write(f"\n=== VODKA FSR4 launch {stamp} mode={args.mode} ({spec['label']}) ===\n")
     print(
-        f"VODKA {spec['label']} active (model={exports['FSR4_MODEL']}, "
+        f"VODKA {spec['label']} staged (model={exports['FSR4_MODEL']}, "
         f"rcas={exports['FSR4_RCAS']}, log={exports['FSR4_HOOK_LOG']})",
         file=sys.stderr, flush=True,
     )
-    for k, v in exports.items():
-        print(f"export {k}={shlex.quote(v)}")
+    # Never evaluate build output as shell input.
+    os.execvpe(args.command[1], args.command[1:], {**os.environ, **exports})
 
 
 if __name__ == "__main__":

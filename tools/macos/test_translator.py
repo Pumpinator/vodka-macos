@@ -189,7 +189,11 @@ class Comparison(unittest.TestCase):
 
             run.reset_mock()
             args = ["crossarch", "--wine", "arm", "--output", "1080p", "--vsync", "--play", "--prewarm"]
-            controls = dict(LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
+            builder = self.root/"source"/"tools/native/build_runtime.py"
+            builder.parent.mkdir(parents=True)
+            builder.touch()
+            controls = dict(VODKA_FSR4="full-rg", VODKA_FSR4_SRC=str((self.root/"source").resolve()),
+                            LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
                             LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0")
             probed.clear()
             with patch.dict(os.environ, controls):
