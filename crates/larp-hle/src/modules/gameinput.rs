@@ -2577,8 +2577,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
-    COIL_MOTOR_DRIVE.store(low.max(high).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    haptics::note_rumble_level(low, high);
+    haptics::note_rumble_level(feedback, low, high);
     if playstation::enabled() {
         playstation::set_levels(feedback, left_trigger, right_trigger);
     }

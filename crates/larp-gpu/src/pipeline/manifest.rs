@@ -1121,6 +1121,7 @@ mod tests {
         for key in [
             "LARP_INSTANCE_LIST_GUARD", "LARP_NR_DIRECT_LEGACY",
             "LARP_LIGHTING_SPLIT", "LARP_P11_SPLIT",
+            "LARP_EXIT_GAME", "LARP_STREAMED_DISCARD", "LARP_DS_CRASH_FLOOR",
         ] {
             for spelling in [key.to_owned(), key.replace("LARP_", "Larp_")] {
                 assert!(!affects_blobs(OsStr::new(&spelling)));

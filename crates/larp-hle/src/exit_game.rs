@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use larp_loader::callhook::{self, Regs};
 
-const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
+use crate::native_actions::BUILD;
 
 /// The state's enter function in its vtable (RVA) and the function that slot
 /// holds.
@@ -95,8 +95,20 @@ pub fn install_for(blake3_hex: &str, base: usize) {
         tracing::info!("pause menu: Exit Game left to the title (LARP_EXIT_GAME=0)");
         return;
     }
-    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
+    if !blake3_hex.eq_ignore_ascii_case(BUILD) {
         tracing::info!("pause menu: Exit Game left to the title (no hooks for this build)");
+        return;
+    }
+    // SAFETY: both byte ranges are inside this exact build. Check the
+    // visibility call before changing the dispatch slot.
+    let (setup, call) = unsafe {
+        (
+            std::slice::from_raw_parts((base + SHOW_SETUP_AT) as *const u8, SHOW_SETUP.len()),
+            std::slice::from_raw_parts((base + SHOW_CALL_SITE) as *const u8, 5),
+        )
+    };
+    if setup != SHOW_SETUP || !callhook::is_call_to(call, SHOW_CALL_SITE, SET_EXIT_GAME_VISIBLE) {
+        tracing::warn!("pause menu: visibility call differs, Exit Game left to the title");
         return;
     }
     // SAFETY: the mapped image of build 1.0.2.1; no title thread runs yet.
@@ -105,17 +117,6 @@ pub fn install_for(blake3_hex: &str, base: usize) {
             slot = format_args!("{:#x}", TITLE.slot_at),
             why,
             "pause menu: the script event state is not the one expected; Exit Game left to the title"
-        );
-        return;
-    }
-    // SAFETY: inside the image of build 1.0.2.1.
-    let setup = unsafe {
-        std::slice::from_raw_parts((base + SHOW_SETUP_AT) as *const u8, SHOW_SETUP.len())
-    };
-    if setup != SHOW_SETUP {
-        tracing::warn!(
-            found = format_args!("{setup:02x?}"),
-            "pause menu: Exit Game ends the title, but the code that shows it differs; not shown"
         );
         return;
     }

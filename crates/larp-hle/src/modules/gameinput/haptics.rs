@@ -684,12 +684,20 @@ fn crash_freq_end() -> f32 {
 static CRASH_START_MS: AtomicU64 = AtomicU64::new(0);
 static CRASH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static CRASH_AMP_BITS: AtomicU32 = AtomicU32::new(0);
+// Serialize effect publication with clearing on mute. A late SetRumble
+// must not restore the old generation after a fast mute/unmute.
+static RUMBLE_UPDATE: Mutex<()> = Mutex::new(());
 
 /// Called from the title's SetRumble with its raw low/high motor levels: a
 /// crash-sized spike arms the deep crash rumble (decaying bassy sine sweep on
 /// the voice coils plus classic motor drive). A hold above the floor extends
 /// the window up to `CRASH_MAX_MS`.
-pub(super) fn note_rumble_level(low: f32, high: f32) {
+pub(super) fn note_rumble_level(feedback: super::Feedback, low: f32, high: f32) {
+    let _guard = RUMBLE_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !feedback.allows() {
+        return;
+    }
+    super::COIL_MOTOR_DRIVE.store(low.max(high).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     let floor = crash_floor();
     if floor <= 0.0 {
         return;
@@ -723,7 +731,7 @@ pub(super) fn note_rumble_level(low: f32, high: f32) {
 
 /// `(seconds_since_start, raw peak level)` while a crash rumble is armed.
 pub(super) fn crash_state(now_ms: u64) -> Option<(f32, f32)> {
-    if now_ms >= CRASH_UNTIL_MS.load(Ordering::Relaxed) {
+    if now_ms >= CRASH_UNTIL_MS.load(Ordering::Relaxed) || !super::Feedback::current().enabled() {
         return None;
     }
     let start = CRASH_START_MS.load(Ordering::Relaxed);
@@ -1193,6 +1201,12 @@ pub(super) fn set_live_mode(mode: &str) -> bool {
 /// Drop mixed audio without tearing down the controller or overriding the
 /// user's choice of haptics backend.
 pub(super) fn clear_pending() {
+    {
+        let _guard = RUMBLE_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        CRASH_UNTIL_MS.store(0, Ordering::Relaxed);
+        CRASH_AMP_BITS.store(0, Ordering::Relaxed);
+        super::COIL_MOTOR_DRIVE.store(0, Ordering::Relaxed);
+    }
     if let Some(ring) = lock().as_mut() {
         ring.clear();
     }
@@ -1431,7 +1445,7 @@ mod player {
             // Back off COM/CoreAudio MMDeviceEnumerator polling when no USB
             // 4-channel DualSense endpoint exists (e.g. Bluetooth pad); a USB
             // reconnect still wakes this thread immediately via `wake_seq`.
-            let retry_wait = if announced {
+            let retry_wait = if announced && larp_core::host::on_macos() {
                 Duration::from_secs(30)
             } else {
                 Duration::from_secs(3)
@@ -1628,6 +1642,13 @@ mod player {
                     if now.enabled() {
                         client.Start()?;
                     }
+                    bass_env = 0.0;
+                    step_age = -1;
+                    settle_due_ms = -1.0;
+                    was_moving = false;
+                    have_phase = false;
+                    gait_rising = [false; 2];
+                    step_seen = super::step_sync_seq();
                     applied = now;
                 }
                 if !applied.enabled() {
@@ -2005,6 +2026,7 @@ mod tests {
                 .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                 .env(CHILD, "1")
                 .env("LARP_DS_TRIGGERS", "1")
+                .env("LARP_DS_CRASH_FLOOR", "0.5")
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2034,13 +2056,21 @@ mod tests {
         let active = playstation::triggers();
         assert_ne!(active, playstation::Triggers::default());
 
+        note_rumble_level(original, 1.0, 0.0);
+        assert!(crash_state(0).is_some());
+        assert_eq!(super::super::coil_motor_drive(), 1.0);
         apply(0);
+        assert!(crash_state(0).is_none());
+        assert_eq!(super::super::coil_motor_drive(), 0.0);
         assert_eq!(motors.speeds(), (0, 0));
         assert_eq!(lock().as_ref().unwrap().len, 0);
         assert_eq!(playstation::triggers(), playstation::Triggers::default());
         playstation::set_levels(Feedback::current(), 1.0, 1.0);
         apply(1);
         // A late event from before the mute must also stay silent.
+        note_rumble_level(original, 1.0, 0.0);
+        assert!(crash_state(0).is_none());
+        assert_eq!(super::super::coil_motor_drive(), 0.0);
         playstation::set_levels(original, 1.0, 1.0);
         assert_eq!(playstation::triggers(), playstation::Triggers::default());
         assert_eq!(motors.speeds(), (0, 0));
