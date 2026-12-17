@@ -1,0 +1,134 @@
+"""Unit tests for opt-in native FSR 4 staging and launcher wiring."""
+import hashlib
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import fsr4
+import setup
+
+
+def make_synthetic_macho64(text_offset=256):
+    """Build a minimal 64-bit Mach-O header with a single __TEXT/__text segment and zero padding."""
+    seg_cmdsize = 72 + 80
+    hdr = struct.pack("<IIIIIIII", fsr4.MH_MAGIC_64, 0x0100000C, 0, 6, 1, seg_cmdsize, 0, 0)
+    seg = struct.pack(
+        "<II16sQQQQIIII",
+        fsr4.LC_SEGMENT_64, seg_cmdsize, b"__TEXT".ljust(16, b"\x00"),
+        0, 0x1000, 0, 0x1000, 5, 5, 1, 0,
+    )
+    sect = struct.pack(
+        "<16s16sQQIIIIIIII",
+        b"__text".ljust(16, b"\x00"), b"__TEXT".ljust(16, b"\x00"),
+        text_offset, 16, text_offset, 2, 0, 0, 0, 0, 0, 0,
+    )
+    buf = bytearray(hdr + seg + sect)
+    if len(buf) < text_offset + 16:
+        buf.extend(b"\x00" * (text_offset + 16 - len(buf)))
+    return buf
+
+
+class Fsr4Tests(unittest.TestCase):
+    def test_resolution_tiers(self):
+        self.assertEqual(fsr4.parse_resolution_tiers("1920x1080"), (1080,))
+        self.assertEqual(fsr4.parse_resolution_tiers("1280x720"), (1080,))
+        self.assertEqual(fsr4.parse_resolution_tiers("3840x2160"), (1080, 2160))
+        self.assertEqual(fsr4.parse_resolution_tiers("3024x1964"), (1080, 2160))
+        self.assertEqual(fsr4.parse_resolution_tiers("invalid"), (1080,))
+
+    def test_env_for_modes_and_overrides(self):
+        runtime = Path("/tmp/rt")
+        staged_gptk = Path("/tmp/gptk")
+        cx_root = Path("/tmp/cx")
+        home = Path("/tmp/home")
+        expected = {
+            "full": ("4.1.1", "exact-fast", "0"),
+            "lossy": ("4.1.1", "lossy", "0"),
+            "full-rg": ("4.1.1", "lossy2", "1"),
+            "lite": ("4.1.2", "int8-lite", "0"),
+            "lite-rg": ("4.1.2", "int8-lite-lossy", "1"),
+        }
+        for mode, (ver, prof, grid) in expected.items():
+            env = fsr4.env_for_mode(mode, runtime, staged_gptk, home, cx_root=cx_root, current_env={})
+            self.assertEqual(env["FSR4_VERSION"], ver)
+            self.assertEqual(env["FSR4_PROFILE"], prof)
+            self.assertEqual(env["FSR4_LOSSY_GRID"], grid)
+            self.assertEqual(env["FSR4_MODEL"], "auto")
+            self.assertEqual(env["FSR4_RCAS"], "0")
+            self.assertEqual(env["FSR4_SETTINGS"], "none")
+            self.assertEqual(env["FSR4_PANEL"], "0")
+            self.assertEqual(env["CX_ROOT"], str(cx_root))
+            self.assertEqual(env["CX_APPLEGPTK_LIBD3DSHARED_PATH"], str(staged_gptk / "external/libd3dshared.dylib"))
+            self.assertEqual(env["FSR4_HOOK_LOG"], str(home / "fsr4-hook.log"))
+
+        override = fsr4.env_for_mode(
+            "full-rg", runtime, staged_gptk, home,
+            current_env={"FSR4_MODEL": "i8mpp", "FSR4_RCAS": "1", "FSR4_HOOK_LOG": "/tmp/custom.log"},
+        )
+        self.assertEqual(override["FSR4_MODEL"], "i8mpp")
+        self.assertEqual(override["FSR4_RCAS"], "1")
+        self.assertEqual(override["FSR4_HOOK_LOG"], "/tmp/custom.log")
+        self.assertNotIn("CX_ROOT", override)
+
+    def test_patch_thin_macho_idempotent_and_safe(self):
+        buf = make_synthetic_macho64(text_offset=256)
+        self.assertTrue(fsr4.patch_thin_macho_bytes(buf, fsr4.HOOK_INSTALL_NAME))
+        ncmds, sizeofcmds = struct.unpack_from("<II", buf, 16)
+        self.assertEqual(ncmds, 2)
+        self.assertEqual(sizeofcmds, (72 + 80) + 56)
+        # Re-patching is a no-op.
+        self.assertFalse(fsr4.patch_thin_macho_bytes(buf, fsr4.HOOK_INSTALL_NAME))
+
+        tight = make_synthetic_macho64(text_offset=200)
+        with self.assertRaisesRegex(ValueError, "padding"):
+            fsr4.patch_thin_macho_bytes(tight, fsr4.HOOK_INSTALL_NAME)
+
+        dirty = make_synthetic_macho64(text_offset=256)
+        dirty[32 + 72 + 80] = 0xAA
+        with self.assertRaisesRegex(ValueError, "non-zero"):
+            fsr4.patch_thin_macho_bytes(dirty, fsr4.HOOK_INSTALL_NAME)
+
+    def test_lite_requires_imported_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "initializers-lite.bin"):
+                fsr4.ensure_runtime(root, root / "home", (1080,), "lite")
+            with self.assertRaisesRegex(ValueError, "initializers-lite.bin"):
+                fsr4.ensure_runtime(root, root / "home", (1080,), "lite-rg")
+
+    def test_setup_cli_fsr4_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            game = root / "game.exe"
+            game.write_bytes(b"fixture")
+            for name in setup.NEEDED:
+                (root / name).touch()
+            for argv, pre_env, expected_fsr4 in [
+                (["--gptk", str(root), "--fsr4", "full-rg"], {}, "full-rg"),
+                (["--gptk", str(root), "--fsr4", "off"], {"VODKA_FSR4": "lossy"}, None),
+            ]:
+                with self.subTest(argv=argv), \
+                     patch.object(setup, "GAME_BYTES", 7), \
+                     patch.object(setup, "GAME_HASH", hashlib.sha256(b"fixture").hexdigest()), \
+                     patch.object(setup.sys, "argv", ["start-macos.sh", *argv, str(game)]), \
+                     patch.object(setup, "CONFIG", root / "launcher.json"), \
+                     patch.object(setup, "HOME", root), \
+                     patch.object(setup, "require_tools"), \
+                     patch.object(setup, "compiler", return_value=game), \
+                     patch.object(setup, "wine_path", return_value=game), \
+                     patch.object(setup, "gptk_path", return_value=root), \
+                     patch.object(setup, "metal_version", return_value="4.0b4"), \
+                     patch.object(setup, "runtime", return_value=game), \
+                     patch.object(setup.os, "chdir"), \
+                     patch.object(setup.os, "execl"), \
+                     patch.dict(os.environ, pre_env, clear=True), \
+                     patch.object(setup.sys, "stdout"):
+                    setup.main()
+                    self.assertEqual(os.environ.get("VODKA_FSR4"), expected_fsr4)
+
+
+if __name__ == "__main__":
+    unittest.main()
