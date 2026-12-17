@@ -159,24 +159,19 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
     give_up(&given);
 }
 
-/// Whether loaded-texture arena pages are discarded via `DiscardVirtualMemory` /
-/// `VirtualAlloc(MEM_RESET)` after placement. Under Wine on macOS, each call
-/// takes Wine's global process memory-map lock, issues `madvise(MADV_DONTNEED)`
-/// TLB shootdowns across cores, and forces zero-fill page faults when kept arena
-/// pages are reused. Disabled by default on macOS (`LARP_STREAMED_DISCARD=1` to
-/// re-enable).
+/// Reusing committed pages avoids Wine memory-map operations and faults,
+/// but can keep a large part of the texture arena resident. Until we have
+/// representative long-session memory measurements, keep this opt-in.
+fn discard_for(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO"))
+}
+
 fn discard_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_STREAMED_DISCARD").ok().as_deref().map(str::trim) {
-            Some("1" | "on" | "true" | "yes" | "ON" | "TRUE" | "YES") => true,
-            Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
-            _ => !larp_core::host::on_macos(),
-        };
-        if !on && larp_core::host::on_macos() {
-            tracing::info!(
-                "streamed chunks: skipping DiscardVirtualMemory/MEM_RESET on macOS (set LARP_STREAMED_DISCARD=1 to re-enable)"
-            );
+        let on = discard_for(std::env::var("LARP_STREAMED_DISCARD").ok().as_deref());
+        if !on {
+            tracing::info!("streamed chunks: retaining texture arena pages (LARP_STREAMED_DISCARD=0)");
         }
         on
     })
@@ -335,6 +330,16 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::placement_chunks;
+
+    #[test]
+    fn texture_page_retention_requires_an_explicit_request() {
+        for value in [None, Some(""), Some("1"), Some("ON"), Some("unexpected")] {
+            assert!(super::discard_for(value));
+        }
+        for value in [" 0 ", "off", "FALSE", "no"] {
+            assert!(!super::discard_for(Some(value)));
+        }
+    }
 
     #[test]
     fn placement_chunks_filter_zero_ranges_without_spilling() {
