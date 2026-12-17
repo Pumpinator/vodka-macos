@@ -250,6 +250,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_CRASH_FREQ_START",
     "LARP_DS_CRASH_FREQ_END",
     "LARP_DS_GAIT_STEP",
+    "LARP_EXIT_GAME",
     // Store entitlements, the DirectStorage cap and queue/thread layout.
     "LARP_OWNED",
     "LARP_DSTORAGE_CACHE_GB",
