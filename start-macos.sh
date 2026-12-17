@@ -6,10 +6,16 @@ if [ "$(uname -s)" != Darwin ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null |
     echo "This launcher requires an Apple silicon Mac." >&2
     exit 1
 fi
-# A per-checkout preference keeps standard setup and custom save profiles intact.
-if [ "$#" -eq 0 ] && [ -z "${LARP_MACOS_HOME:-}${LARP_DATA_DIR:-}${VODKA_GAME:-}" ] &&
-   [ -f "$root/.cache/default-runtime" ] && grep -qx crossarch "$root/.cache/default-runtime"; then
-    set -- --play
+# Finder and the bare command share the preset. Keep explicit paths and
+# custom save profiles on the setup launcher, which handles those overrides.
+if [ "$#" -eq 0 ] && [ -z "${LARP_MACOS_HOME:-}${LARP_DATA_DIR:-}${VODKA_GAME:-}${WINE:-}${VODKA_GPTK_LIB:-}" ]; then
+    preference="$root/.cache/default-runtime"
+    if [ -f "$preference" ]; then
+        if grep -qx crossarch "$preference"; then set -- --play; fi
+    elif [ -n "${VODKA_ARM_WINE:-}" ] || [ -x "$root/target/macos/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
+        version="$(sw_vers -productVersion)"
+        if [ "${version%%.*}" -ge 27 ]; then set -- --play; fi
+    fi
 fi
 if [ "${1:-}" = --play ]; then
     shift
@@ -47,7 +53,8 @@ if [ "${1:-}" = --play ]; then
             echo "VODKA is already starting or open. No second launch." >&2
             exit 1
         fi
-        if [ ! -x target/x86_64-pc-windows-gnullvm/macdev/vodka.exe ]; then
+        if [ ! -x target/x86_64-pc-windows-gnullvm/macdev/vodka.exe ] ||
+           [ ! -f "${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/launcher.json" ]; then
             ./start-macos.sh --setup
         fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"

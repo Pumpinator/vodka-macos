@@ -1,8 +1,11 @@
 # VODKA on Apple silicon
 
-This fork cross-compiles the Windows x64 CLI and runs it under Rosetta and
-Wine with D3DMetal. This port covers the CLI. See the [port comparison](macos-comparison.md)
-for the three reference implementations and gameplay acceptance checks.
+This fork cross-compiles the Windows x64 CLI and runs it with Wine and
+D3DMetal. On macOS 27 or later, the default launcher selects
+[CrossArch](../README.md#crossarch-on-apple-silicon) when the ARM64
+MetalSharp Wine app is installed. Other installations use Rosetta 2.
+See the [runtime measurements](../README.md#gameplay-results-on-one-m5-pro)
+and [port comparison](macos-comparison.md).
 
 ## Verified on 2026-12-12
 
@@ -34,9 +37,18 @@ configured. Only the launcher reads the saved paths.
 
 ### Play options
 
-The 1080p CrossArch preset still uses MetalFX and full prewarming. After a
+Double-click **Start VODKA.command** or run `./start-macos.sh` for automatic
+selection. The CrossArch preset uses 720p input, 1080p output, VSync,
+hardware DXR, MetalFX 2× and full prewarming. Check the runtime with
+`./start-macos.sh --play --probe` without opening the game. After a
 shader translator update the first prewarm can take longer while the cache
 is rebuilt. Keep the existing cache.
+
+The shader scan and pipeline preload are separate. Once the game window
+appears, watch the pipeline counter. A loading screen reporting 30 FPS
+can still be drawing just one image per frame. For a one-off launch with
+selective prewarming, use the [1080p command](../README.md#shader-prewarming).
+It keeps the same save and graphics settings. First-use stalls may increase.
 
 - During play, the launcher prevents idle display and system sleep until
   Wine exits. Manual lock and sleep still work. Set `VODKA_KEEP_AWAKE=0`
@@ -84,7 +96,8 @@ sh -c '. tools/macos/env.sh; "$WINE" "$ROOT/target/macos/pad-probe.exe" 15' tool
 
 ### Prewarming and Rosetta diagnostics
 
-Close the game and run `sh ./start-macos.sh --prewarm` to compile and launch.
+For the standard Rosetta path, close the game and run
+`sh ./start-macos.sh --prewarm` to compile and launch.
 The command uses the saved installation or the normal path picker. You can
 also pass a game path after `--prewarm`. The launcher runs
 `prepare-shaders --pipelines` with the same D3DMetal cache as gameplay,
@@ -100,8 +113,8 @@ At startup VODKA replays all recorded pipeline creations and queues new
 ones as the game creates them. An empty cache has no history to replay.
 The driver can release unused pipelines under memory limits. A failed
 compiler command stops the launch. Individual unsupported shaders appear
-in the skipped count and allow startup to continue. Use the normal launcher
-afterward to return to selective loading.
+in the skipped count and allow startup to continue. Use `./start-macos.sh --quick-start`
+afterward to return to selective loading on Rosetta.
 
 If Rosetta reports `unexpectedly need to EmulateForward`, check the startup
 lines for `host: Wine` and `code replaced for Rosetta`. The loader enables
@@ -112,7 +125,7 @@ about denormal floats also appears on successful starts. For a diagnostic
 run with the workarounds explicitly enabled, use
 
 ```sh
-LARP_PATCH_MASKED=1 LARP_PATCH_ZERO_LOOPS=1 LARP_PATCH_CLZERO=1 sh ./start-macos.sh
+LARP_PATCH_MASKED=1 LARP_PATCH_ZERO_LOOPS=1 LARP_PATCH_CLZERO=1 sh ./start-macos.sh --quick-start
 ```
 
 If the error persists, report the exact error text, those startup lines,
@@ -193,7 +206,7 @@ tables through GPU completion. MVFG has a separate immutable table for
 each alternating color texture so the pacer can select the current real frame.
 This path requires 2× output, a single overlay, a matching window size and
 an SDR RGBA8 scene. HDR, unsupported layouts and failed pipeline creation keep the separate
-presentation path. Use `LARP_MACOS_COMPOSITE=0 sh ./start-macos.sh` for
+presentation path. Use `LARP_MACOS_COMPOSITE=0 sh ./start-macos.sh --quick-start` for
 the separate copy and blend as a baseline. Compare the same gameplay
 route and check both the HUD and the generated present count.
 
@@ -250,7 +263,7 @@ views in the selected Metal mode before enabling them. Metal 3 remains
 the default. Selecting Metal 4 with `D3DM_MTL4=1` runs the same check
 under Metal 4. A successful Metal 3 test cannot enable Metal 4 views.
 If lighting, reflections or exposure look wrong, restore the regular
-capability check with `LARP_MACOS_LIGHTING_VIEWS=0 ./start-macos.sh`.
+capability check with `LARP_MACOS_LIGHTING_VIEWS=0 ./start-macos.sh --quick-start`.
 
 The game writes packed lighting as R32_UINT and samples it as RGB9E5.
 An extra view of the same texture can avoid a trip through a staging buffer.
@@ -318,7 +331,7 @@ one pixel per 32×32 screen tile, with conservative rasterization on.
 Metal has none, and D3DMetal ignores the pipeline flag. A proxy that
 touches a tile without covering its center would drop the light from
 the whole tile. The light then goes dark in screen-aligned blocks that
-move with the camera. On macOS, try `LARP_CONSERVATIVE=3 ./start-macos.sh` to
+move with the camera. On macOS, try `LARP_CONSERVATIVE=3 ./start-macos.sh --quick-start` to
 sample corners and edge midpoints as well as the center. A value of
 `5` uses quarter-pixel steps. Both modes approximate coverage by
 repeating eligible draws on hosts without conservative rasterization.
@@ -393,8 +406,8 @@ current endpoint. If that fails, the usual initialization runs. Neither
 command changes the Mac’s system sound settings.
 
 ```sh
-LARP_AUDIO_TIMING=1 ./start-macos.sh
-LARP_AUDIO_TIMING=1 LARP_MACOS_STEREO=1 ./start-macos.sh
+LARP_AUDIO_TIMING=1 ./start-macos.sh --quick-start
+LARP_AUDIO_TIMING=1 LARP_MACOS_STEREO=1 ./start-macos.sh --quick-start
 ```
 
 Look for `audio timing` about every five seconds during gameplay. Include
@@ -837,7 +850,7 @@ count and averaged 26.02 and 26.72 game FPS respectively. This test
 showed no FPS gain.
 
 To compare CPU scheduling on the same save and route, try
-`LARP_MACOS_FRAME_PRIORITY=1 ./start-macos.sh`. This requests Wine's
+`LARP_MACOS_FRAME_PRIORITY=1 ./start-macos.sh --quick-start`. This requests Wine's
 `THREAD_PRIORITY_HIGHEST` for the GPU completion relay and the presentation
 timer thread. The log records whether Wine accepted each request. macOS
 chooses the cores. The default keeps the existing priorities. Compiler
@@ -999,7 +1012,7 @@ The Mac launcher enables two ray-tracing checks backported from
 The same patch corrects invalid synchronization scopes on texture barriers.
 The launcher keeps hardware ray tracing enabled.
 
-For a crash comparison, run `LARP_RT_MISS=faulting sh ./start-macos.sh`.
+For a crash comparison, run `LARP_RT_MISS=faulting sh ./start-macos.sh --quick-start`.
 This option follows the shadow tests in larp-macos. It runs the miss path
 for RaytraceShadows_Mixed, RaytraceShadows_Shared and LaserLightShadowRaytracing.
 Shadows can look blocky or disappear. Other ray queries, including reflections,
@@ -1091,7 +1104,7 @@ Contiguous pages in a single request still share a view. Empty placeholders
 can still merge. Other platforms retain the original behaviour.
 
 The log should show `joining live views (LARP_VIEW_JOIN) macos=true enabled=false`.
-For an A/B comparison only, `LARP_VIEW_JOIN=1 ./start-macos.sh` restores
+For an A/B comparison only, `LARP_VIEW_JOIN=1 ./start-macos.sh --quick-start` restores
 the old behaviour. This option is independent of `VODKA_VIEW_TREE`, which
 controls the Wine server's lookup cost. Separate views can increase that cost.
 
@@ -1233,7 +1246,7 @@ before using the linked pair. Two `PS_PuddleDetect` pipelines went from
 The launcher uses four DirectStorage workers and waits for unfinished
 geometry pipelines. First use can still cause a hitch. The first drive
 saw a 144 ms vehicle pipeline stall and a 1,169 ms pedestrian pipeline
-stall. `LARP_WAIT_PIPELINES=0 ./start-macos.sh` allows late geometry to
+stall. `LARP_WAIT_PIPELINES=0 ./start-macos.sh --quick-start` allows late geometry to
 skip draws again. Set `LARP_DSTORAGE_WORKERS=1` to compare streaming.
 
 The test used the indexed Wine server, Series S settings, hardware DXR
