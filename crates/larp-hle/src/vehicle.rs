@@ -474,6 +474,50 @@ unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
     }
 }
 
+/// True while the game world is running (not a frontend or pause menu) and
+/// the local player is on foot (not in any vehicle).
+pub(crate) fn on_foot_gameplay() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    base != 0 && in_play(base) && seat() == Seat::None
+}
+
+/// Animation gait phase for on-foot footsteps: the local player's ECS ped
+/// component `0x14` (leg-swing channels) as two antiphase floats at
+/// `+0x0c4` (one foot) and `+0x0d4` (the other). Positive peaks ~0.25-0.50
+/// alternate between the channels at real footfall
+/// cadence (walk ~2.04 steps/s, sprint ~3.39 steps/s) and the channels remain
+/// near 0 at idle. Returns `None` outside on-foot gameplay or if the component
+/// is unavailable.
+pub(crate) fn gait_foot_phase() -> Option<(f32, f32)> {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || !in_play(base) || seat() != Seat::None {
+        return None;
+    }
+    // SAFETY: build 1.0.2.1 globals, local player pointer and ECS tables are
+    // pointer-checked; the component read is bounded by its validated element.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        let handle = ((player + 0x9c) as *const u32).read_unaligned();
+        if (handle & 0x003e_0000) != 0x0006_0000 {
+            return None;
+        }
+        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
+        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
+        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
+        let (comp, elem_size) =
+            ecs_slot_with_size((handle & INVALID_HANDLE_IDX) as usize, stride, map, pools, 0x14)?;
+        if elem_size < 0x0d8 {
+            return None;
+        }
+        let x = ((comp + 0x0c4) as *const f32).read_unaligned();
+        let y = ((comp + 0x0d4) as *const f32).read_unaligned();
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
+}
+
 /// Whether GTA VI's vehicle Cinematic Camera (`camCinematicDirector`) or a non-gameplay
 /// camera director is currently active.
 pub fn is_cinematic_camera_active() -> bool {

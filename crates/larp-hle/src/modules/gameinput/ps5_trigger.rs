@@ -93,6 +93,56 @@ pub(super) fn scale_encoded(mut effect: [u8; 11], intensity: Intensity) -> [u8; 
     effect
 }
 
+/// Edits an encoded 11-byte DualSense trigger payload with independent
+/// resistance and vibration scales (`LARP_DS_TRIGGER_RESISTANCE`,
+/// `LARP_DS_TRIGGER_VIBRATION`; 0 disables that class, >1 strengthens it,
+/// clamped to `max_strength` 1..=8). Resistance kinds are `0x21` Feedback
+/// and `0x25` Weapon (byte 3 strength); vibration is `0x26` (per-zone
+/// amplitudes). Returns `[0; 11]` when every active zone is scaled away so
+/// the caller's release/transition logic clears the trigger. Off/unknown
+/// payloads are returned unchanged.
+pub(super) fn scale_effect(
+    mut effect: [u8; 11],
+    resistance: f32,
+    max_strength: u8,
+    vibration: f32,
+) -> [u8; 11] {
+    let max_strength = max_strength.clamp(1, 8);
+    let scale = match effect[0] {
+        0x21 | 0x25 => resistance,
+        0x26 => vibration,
+        _ => return effect,
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return [0u8; 11];
+    }
+    let scaled = |s: u8| -> u8 {
+        ((f32::from(s.clamp(1, 8)) * scale).round() as i32)
+            .clamp(1, i32::from(max_strength)) as u8
+    };
+    match effect[0] {
+        0x21 | 0x26 => {
+            let active = u16::from_le_bytes([effect[1], effect[2]]);
+            let packed = u32::from_le_bytes([effect[3], effect[4], effect[5], effect[6]]);
+            let mut out = 0u32;
+            for zone in 0..10 {
+                if active & (1u16 << zone) != 0 {
+                    let s = (((packed >> (3 * zone)) & 7) as u8) + 1;
+                    let next = scaled(s);
+                    out |= u32::from(next.saturating_sub(1) & 7) << (3 * zone);
+                }
+            }
+            effect[3..7].copy_from_slice(&out.to_le_bytes());
+        }
+        0x25 => {
+            let s = (effect[3] & 7) + 1;
+            effect[3] = scaled(s).saturating_sub(1) & 7;
+        }
+        _ => {}
+    }
+    effect
+}
+
 /// A trigger effect, as the title describes it (the PS5 build's modes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Trigger {
@@ -268,6 +318,28 @@ pub(super) fn decode(kind: i32, v: &[u8; 16]) -> Option<Trigger> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_effect_softens_resistance_and_vibration_independently() {
+        let feedback = encode(Trigger::Feedback { position: 0, strength: 8 });
+        let half = scale_effect(feedback, 0.5, 8, 1.0);
+        assert_eq!(half[0], 0x21);
+        let force = u32::from_le_bytes(half[3..7].try_into().unwrap());
+        assert_eq!(force & 7, 3); // 8 * 0.5 = 4 -> encoded force 3
+        let capped = scale_effect(feedback, 2.0, 4, 1.0);
+        let force = u32::from_le_bytes(capped[3..7].try_into().unwrap());
+        assert_eq!(force & 7, 3); // clamped to max 4
+        assert_eq!(scale_effect(feedback, 0.0, 8, 1.0), [0u8; 11]);
+        let weapon = encode(Trigger::Weapon { start: 2, end: 8, strength: 8 });
+        let w = scale_effect(weapon, 0.5, 8, 1.0);
+        assert_eq!(w[0], 0x25);
+        assert_eq!((w[3] & 7) + 1, 4);
+        let vib = encode(Trigger::Vibration { position: 2, amplitude: 8, frequency: 30 });
+        let untouched = scale_effect(vib, 0.0, 8, 1.0);
+        assert_eq!(untouched, vib);
+        let quiet = scale_effect(vib, 1.0, 8, 0.0);
+        assert_eq!(quiet, [0u8; 11]);
+    }
 
     #[test]
     fn trigger_encodings() {
