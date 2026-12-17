@@ -400,15 +400,26 @@ To compare the earlier order, use `LARP_XMA_REFILL_FIRST=0`. This affects
 XMA voices only. The title also uses Opus.
 
 For [audio stutter reports](https://github.com/mathiash98/vodka-macos/issues/3),
-try the same scene twice on the same output device, keeping your other
-launch flags. The second command asks the title to select stereo on the
-current endpoint. If that fails, the usual initialization runs. Neither
-command changes the Mac’s system sound settings.
+check whether the music breaks up only during pipeline loading or also in
+the world. Use the same save, output device and preset. Quit between tests.
+With CrossArch, start with timing counters and then change one setting at a time.
 
 ```sh
-LARP_AUDIO_TIMING=1 ./start-macos.sh --quick-start
-LARP_AUDIO_TIMING=1 LARP_MACOS_STEREO=1 ./start-macos.sh --quick-start
+LARP_AUDIO_TIMING=1 ./start-macos.sh --play
+LARP_AUDIO_TIMING=1 LARP_PIPELINE_WORKERS=6 ./start-macos.sh --play
+LARP_AUDIO_TIMING=1 LARP_MACOS_STEREO=1 ./start-macos.sh --play
 ```
+
+The second command requests six pipeline workers. Check the original count
+in `host pipeline workers: started` first. Fewer workers may leave more CPU
+time for audio, but can extend loading and change gameplay compilation.
+Full prewarming stays enabled. The third command requests stereo on the
+current endpoint. If that fails, the usual initialization runs. Neither
+changes macOS sound settings. Omit these overrides to restore the defaults.
+
+The launcher prints the path to the CrossArch play log. For the standard
+Rosetta path, replace `--play` with `--quick-start` and record the terminal
+output instead.
 
 Look for `audio timing` about every five seconds during gameplay. Include
 the lines before and after the noise, the output device, and the approximate

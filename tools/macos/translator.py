@@ -256,6 +256,7 @@ def main(argv=None):
         for key, value in os.environ.items():
             if key.startswith("LARP_DS_") or key in (
                 "LARP_EXIT_GAME", "LARP_STREAMED_DISCARD", "LARP_RGB32_RAW", "VODKA_KEEP_AWAKE",
+                "LARP_AUDIO_TIMING", "LARP_MACOS_STEREO", "LARP_PIPELINE_WORKERS",
             ):
                 env[key] = value
         # Only explicit play uses normal progress. Wine and caches stay private.

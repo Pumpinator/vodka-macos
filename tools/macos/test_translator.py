@@ -121,7 +121,11 @@ class Comparison(unittest.TestCase):
                 patch.object(t, "validate", return_value="4.0b4"), \
                 patch.object(t, "probe", return_value="passed") as probe, \
                 patch.object(t.subprocess, "run") as run:
-            t.main(["rosetta", "--thread-qos", "--run", "test"])
+            audio = dict(LARP_AUDIO_TIMING="1", LARP_MACOS_STEREO="1", LARP_PIPELINE_WORKERS="6")
+            with patch.dict(os.environ, audio):
+                t.main(["rosetta", "--thread-qos", "--run", "test"])
+            for key in audio:
+                self.assertNotIn(key, run.call_args.kwargs["env"])
             self.assertEqual(run.call_args.kwargs["env"]["WINE_THREAD_QOS"], "1")
             with self.assertRaisesRegex(ValueError, "settings changed"):
                 t.main(["crossarch", "--wine", "arm", "--run", "test"])
@@ -194,7 +198,7 @@ class Comparison(unittest.TestCase):
             builder.touch()
             controls = dict(VODKA_FSR4="full-rg", VODKA_FSR4_SRC=str((self.root/"source").resolve()),
                             LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
-                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0")
+                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0", **audio)
             probed.clear()
             with patch.dict(os.environ, controls):
                 t.main(args)

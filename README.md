@@ -208,9 +208,10 @@ overrides, so use the explicit commands shown for Rosetta diagnostics.
   disables frame generation. Turning off frame generation alone still lets
   MetalFX upscale. [The M4 Max stall](https://github.com/mathiash98/vodka-macos/issues/2)
   remains under investigation. Keep the GPU timeout enabled.
-- **Crackling dialogue**. Run `LARP_AUDIO_TIMING=1 ./start-macos.sh --quick-start 2>&1 | tee game.log`.
+- **Music stutter or crackling dialogue**. On CrossArch, run
+  `LARP_AUDIO_TIMING=1 ./start-macos.sh --play` and check the play log.
   See [audio diagnostics](docs/macos.md#story-dialogue-and-audio-stutter)
-  for XMA peaks, decode errors, stereo comparison and hitch timing.
+  to compare pipeline worker counts and stereo output separately.
 - **Missing shadow bounds**. For the known D3DMetal three-channel buffer issue,
   see the [experimental RGB32 workaround](docs/macos.md#shader-descriptor-layout)
   before trying `LARP_RGB32_RAW=1`.
