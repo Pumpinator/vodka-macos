@@ -189,7 +189,14 @@ class Comparison(unittest.TestCase):
 
             run.reset_mock()
             args = ["crossarch", "--wine", "arm", "--output", "1080p", "--vsync", "--play", "--prewarm"]
-            t.main(args)
+            controls = dict(LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
+                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0")
+            probed.clear()
+            with patch.dict(os.environ, controls):
+                t.main(args)
+            for key, value in controls.items():
+                self.assertNotIn(key, probed)
+                self.assertEqual(run.call_args.kwargs["env"][key], value)
             self.assertEqual(run.call_count, 2)
             warm, launch = run.call_args_list
             self.assertEqual(warm.args[0], ["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent)])
@@ -235,6 +242,21 @@ class Comparison(unittest.TestCase):
                 probe.assert_not_called()
                 run.assert_not_called()
         self.assertFalse((self.root/"translator-comparison").exists())
+
+    def test_probe_tolerates_localized_registry_output(self):
+        env = t.settings(self.root, "crossarch", self.wine, self.lib)
+        real_run = subprocess.run
+
+        def invoke(command, **kwargs):
+            if command[0] == "x86_64-w64-mingw32-gcc":
+                return subprocess.CompletedProcess(command, 0)
+            data = (b"reg: op\x82ration termin\x82e\nCPU translator: crossarch (CPU)\n"
+                    b"4 KiB write watch passed (7.3 us per first write)\nDXR tier: 1.1\n"
+                    b"D3D12 copy, fence and readback passed\n")
+            return real_run(["/usr/bin/python3", "-c", f"import sys; sys.stdout.buffer.write({data!r})"], **kwargs)
+
+        with patch("builtins.print"), patch.object(t.subprocess, "run", side_effect=invoke):
+            self.assertIn("D3D12 copy, fence and readback passed", t.probe(env))
 
     def test_probe_rejects_fallback_missing_dxr_or_missing_readback(self):
         env = t.settings(self.root, "crossarch", self.wine, self.lib)

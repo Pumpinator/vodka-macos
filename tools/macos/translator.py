@@ -91,7 +91,8 @@ exec "$WINE" "$1"
         subprocess.run(["x86_64-w64-mingw32-gcc", "-O2", "-Wall", "-Werror", ROOT/"tools/macos/probe.c",
                         "-o", exe, "-ld3d12", "-ldxgi"], env=env, check=True)
         result = subprocess.run(["/bin/sh", "-ec", script, "tools/macos/translator.py", exe],
-                                cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, timeout=120)
+                                cwd=ROOT, env=env, stdout=subprocess.PIPE, encoding="utf-8",
+                                errors="replace", timeout=120)
     print(result.stdout, flush=True)
     marker = "CPU translator: " + env["VODKA_COMPARE_TRANSLATOR"] + " ("
     if (result.returncode or not any(line.startswith(marker) for line in result.stdout.splitlines())
@@ -244,6 +245,13 @@ def main(argv=None):
     (home/"probe.txt").write_text(f"{wine}\n{lib}\n{evidence}")
     env["VODKA_FXC"] = str(fxc)
     if args.play:
+        # Forward play controls to both prewarm and the title. Keep probes
+        # and paired comparisons isolated from these overrides.
+        for key, value in os.environ.items():
+            if key.startswith("LARP_DS_") or key in (
+                "LARP_EXIT_GAME", "LARP_STREAMED_DISCARD", "LARP_RGB32_RAW", "VODKA_KEEP_AWAKE",
+            ):
+                env[key] = value
         # Only explicit play uses normal progress. Wine and caches stay private.
         data = HOME/"data"
         data.mkdir(exist_ok=True)

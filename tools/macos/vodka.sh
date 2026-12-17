@@ -160,4 +160,17 @@ for arg do
     esac
     set -- "$@" "$arg"
 done
+# The shell becomes Wine, so the assertion ends with this launch. Only
+# prevent idle sleep during play. Manual lock and sleep remain available.
+if [ "${1:-}" = run ] && [ "${VODKA_KEEP_AWAKE:-1}" = 1 ] &&
+    [ "${VODKA_TEST_STAND_IN:-0}" != 1 ] && [ -x /usr/bin/caffeinate ]; then
+    for arg do
+        case "$arg" in
+            --) break ;;
+            --execute)
+                /usr/bin/caffeinate -di -w "$$" &
+                break ;;
+        esac
+    done
+fi
 exec "$WINE" "$bin/vodka.exe" "$@"
