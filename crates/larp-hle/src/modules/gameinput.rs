@@ -152,6 +152,26 @@ pub enum LastInput {
 /// [`LastInput`] encoded as a u8; 0 until any input is seen.
 static LAST_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Left-stick magnitude (0..1) of the merged pad state the title reads
+/// (host pad, HID PlayStation pad and keyboard-to-pad keys): the footstep
+/// pulse generator uses it to know when the player is walking or running.
+static WALK_INPUT: AtomicU32 = AtomicU32::new(0);
+
+/// The title's latest raw motor request max(low, high), 0..=1 (f32 bits):
+/// the haptics player's coil bridge turns it into a low-frequency sine on the
+/// voice coils (game-wide, independent of the motor path).
+static COIL_MOTOR_DRIVE: AtomicU32 = AtomicU32::new(0);
+
+/// Latest raw motor request max, 0..=1.
+pub(crate) fn coil_motor_drive() -> f32 {
+    f32::from_bits(COIL_MOTOR_DRIVE.load(Ordering::Relaxed))
+}
+
+/// The latest merged left-stick magnitude, 0..1.
+pub(crate) fn walk_magnitude() -> f32 {
+    f32::from_bits(WALK_INPUT.load(Ordering::Relaxed))
+}
+
 impl LastInput {
     const fn code(self) -> u8 {
         match self {
@@ -1821,7 +1841,13 @@ impl State {
             note_input(LastInput::KeyboardMouse);
         }
         let typed = self.taps.poll(typed, retain_taps, now);
-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
+        let merged_pad = with_keys(pad, &typed);
+        let mag = (merged_pad.left_x * merged_pad.left_x
+            + merged_pad.left_y * merged_pad.left_y)
+            .sqrt()
+            .clamp(0.0, 1.0);
+        WALK_INPUT.store(mag.to_bits(), Ordering::Relaxed);
+        self.update(devices, PAD, Some(Value::Pad(merged_pad)), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }
@@ -2335,6 +2361,12 @@ extern "system" fn device_status(this: *const Device) -> u32 {
 // shortcut: trigger motors are dropped. XInput has none; SDL drives them
 // (`SDL_RumbleGamepadTriggers`) on pads that have them, and is not asked to.
 // The title sends trigger levels in slot 0x50.
+fn rumble_log_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| playstation::env_flag("LARP_DS_RUMBLE_LOG"));
+    *ENABLED
+}
+
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -2351,8 +2383,22 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
+    COIL_MOTOR_DRIVE.store(low.max(high).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    haptics::note_rumble_level(low, high);
     if playstation::enabled() {
         playstation::set_levels(feedback, left_trigger, right_trigger);
+    }
+    if rumble_log_enabled()
+        && (low != 0.0 || high != 0.0 || left_trigger != 0.0 || right_trigger != 0.0)
+    {
+        tracing::info!(
+            low_pct = low.clamp(0.0, 1.0) * 100.0,
+            high_pct = high.clamp(0.0, 1.0) * 100.0,
+            lt_pct = left_trigger.clamp(0.0, 1.0) * 100.0,
+            rt_pct = right_trigger.clamp(0.0, 1.0) * 100.0,
+            seat = ?crate::vehicle::seat(),
+            "rumble raw levels"
+        );
     }
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for

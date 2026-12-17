@@ -395,10 +395,286 @@ pub(super) fn set_live_trigger_intensity(spec: &str) {
     LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
 }
 
+/// Gear-shift trigger snap: on a gear change both triggers let go (release),
+/// give one heavy click (a 0x25 Weapon zone snap, like firing a weapon's
+/// trigger), then the title's own effect resumes. `LARP_DS_GEAR_CLICK=1`
+/// enables it (default off); the gear edge comes from the vehicle notch hook's
+/// component-17 word change (`larp_loader::vehicle_notch::gear_edge_ms`).
+#[derive(Clone, Copy)]
+struct GearClick {
+    start: u64,
+    effect: super::ps5_trigger::Trigger,
+}
+static GEAR_CLICK: std::sync::Mutex<Option<GearClick>> = std::sync::Mutex::new(None);
+static GEAR_CLICK_EDGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GEAR_CLICK_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Defaults for the let-go / click phases; knobs override them
+/// (`LARP_DS_GEAR_RELEASE_MS`, `LARP_DS_GEAR_SNAP_MS`, `LARP_DS_GEAR_VIB_MS`,
+/// `LARP_DS_GEAR_SUSPEND_MS`). The click is a short Weapon snap followed by a
+/// full-strength trigger vibration pulse so it is felt even while the trigger
+/// is held under pressure.
+const GEAR_RELEASE_MS: u64 = 70;
+const GEAR_SNAP_MS: u64 = 45;
+const GEAR_VIB_MS: u64 = 65;
+const GEAR_CLICK_COOLDOWN_MS: u64 = 150;
+const GEAR_SUSPEND_MS: u64 = 0;
+
+fn env_float_or_off(name: &str, default: f32, min: f32, max: f32) -> f32 {
+    match std::env::var(name) {
+        Ok(raw) => {
+            let t = raw.trim();
+            if t.eq_ignore_ascii_case("off")
+                || t.eq_ignore_ascii_case("none")
+                || t.eq_ignore_ascii_case("false")
+            {
+                0.0
+            } else {
+                t.parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map_or(default, |v| v.clamp(min, max))
+            }
+        }
+        Err(_) => default,
+    }
+}
+
+fn env_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map_or(default, |v| v.clamp(min, max))
+}
+
+fn env_u8(name: &str, default: u8, min: u8, max: u8) -> u8 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.trim().parse::<u8>().ok())
+        .map_or(default, |v| v.clamp(min, max))
+}
+
+/// `LARP_DS_TRIGGER_RESISTANCE`: scales the title's resistance effects
+/// (`0x21` Feedback, `0x25` Weapon) before sending; `off`/`0` removes the
+/// permanent in-vehicle threshold, 1 = untouched, up to 2 (clamped by
+/// `LARP_DS_TRIGGER_MAX`). Default 1.
+fn trigger_resistance_scale() -> f32 {
+    static VALUE: std::sync::LazyLock<f32> =
+        std::sync::LazyLock::new(|| env_float_or_off("LARP_DS_TRIGGER_RESISTANCE", 1.0, 0.0, 2.0));
+    *VALUE
+}
+
+/// `LARP_DS_TRIGGER_MAX`: hard ceiling 1..=8 for scaled trigger strengths
+/// (default 8).
+fn trigger_max_strength() -> u8 {
+    static VALUE: std::sync::LazyLock<u8> =
+        std::sync::LazyLock::new(|| env_u8("LARP_DS_TRIGGER_MAX", 8, 1, 8));
+    *VALUE
+}
+
+/// `LARP_DS_TRIGGER_VIBRATION`: scales the title's trigger vibration effects
+/// (`0x26`), 0 = off, default 1.
+fn trigger_vibration_scale() -> f32 {
+    static VALUE: std::sync::LazyLock<f32> =
+        std::sync::LazyLock::new(|| env_float_or_off("LARP_DS_TRIGGER_VIBRATION", 1.0, 0.0, 2.0));
+    *VALUE
+}
+
+fn trigger_log_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| env_flag("LARP_DS_TRIGGER_LOG"));
+    *ENABLED
+}
+
+fn gear_click_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| env_flag("LARP_DS_GEAR_CLICK"));
+    *ENABLED
+}
+
+fn gear_click_strength() -> u8 {
+    static VALUE: std::sync::LazyLock<u8> =
+        std::sync::LazyLock::new(|| env_u8("LARP_DS_GEAR_CLICK_STRENGTH", 8, 1, 8));
+    *VALUE
+}
+
+fn gear_release_ms() -> u64 {
+    static VALUE: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| env_u64("LARP_DS_GEAR_RELEASE_MS", GEAR_RELEASE_MS, 0, 500));
+    *VALUE
+}
+
+/// `LARP_DS_GEAR_PRESS_MS`: preload resistance before the release when the
+/// trigger already carries a title effect (the R2 throttle/engine-start
+/// threshold): a held trigger cannot feel a Weapon-zone snap because it is
+/// already past the zones, so a short full-resistance pulse followed by the
+/// release gives the click at any trigger position. Default 25 ms, 0..=200.
+fn gear_press_ms() -> u64 {
+    static VALUE: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| env_u64("LARP_DS_GEAR_PRESS_MS", 25, 0, 200));
+    *VALUE
+}
+
+fn gear_snap_ms() -> u64 {
+    static VALUE: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| env_u64("LARP_DS_GEAR_SNAP_MS", GEAR_SNAP_MS, 0, 300));
+    *VALUE
+}
+
+fn gear_vib_ms() -> u64 {
+    static VALUE: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| env_u64("LARP_DS_GEAR_VIB_MS", GEAR_VIB_MS, 0, 300));
+    *VALUE
+}
+
+/// `LARP_DS_GEAR_CLICK_FREQ`: frequency (Hz) of the trigger vibration click
+/// (default 60, clamped 20..=120).
+fn gear_click_freq() -> u8 {
+    static VALUE: std::sync::LazyLock<u8> =
+        std::sync::LazyLock::new(|| env_u8("LARP_DS_GEAR_CLICK_FREQ", 60, 20, 120));
+    *VALUE
+}
+
+fn gear_suspend_ms() -> u64 {
+    static VALUE: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| env_u64("LARP_DS_GEAR_SUSPEND_MS", GEAR_SUSPEND_MS, 0, 500));
+    *VALUE
+}
+
+/// One heavy trigger click: the Weapon snap (0x25) from zone 2 to the end at
+/// `LARP_DS_GEAR_CLICK_STRENGTH` (default 8) - the trigger breaks and springs
+/// back. Not routed through `LARP_DS_TRIGGER_STRENGTH`: softening the title's
+/// resistance must not soften the shift click.
+fn gear_click_effect() -> super::ps5_trigger::Trigger {
+    super::ps5_trigger::Trigger::Weapon {
+        start: 2,
+        end: 8,
+        strength: gear_click_strength(),
+    }
+}
+
+/// The vibration half of the gear click: a short full-strength trigger
+/// vibration pulse (0x26, all zones) that is felt even when the trigger is
+/// held down past the Weapon snap's zones.
+fn gear_vibe_effect() -> super::ps5_trigger::Trigger {
+    super::ps5_trigger::Trigger::Vibration {
+        position: 0,
+        amplitude: gear_click_strength(),
+        frequency: gear_click_freq(),
+    }
+}
+
+/// Preload resistance for a trigger that already carries a title effect: a
+/// full-strength feedback wall followed by the release reads as a click at
+/// any trigger position (including a held R2 past its throttle threshold).
+fn gear_press_effect() -> super::ps5_trigger::Trigger {
+    super::ps5_trigger::Trigger::Feedback {
+        position: 0,
+        strength: gear_click_strength(),
+    }
+}
+
+/// Whether a trigger carries an active title effect (not empty and not an
+/// explicit release).
+fn trigger_has_effect(t: &[u8; 11]) -> bool {
+    t[0] != 0 && t[0] != 0x05
+}
+
+/// The phase of the gear snap: `Some(effect)` overrides that trigger, `None`
+/// lets the title's effect (or nothing) resume.
+///
+/// A trigger without a title effect gets the heavy Weapon snap (release ->
+/// snap -> vibration -> suspend). A trigger that already carries a title
+/// effect (for example the R2 throttle notch or engine-start feedback) gets
+/// a resistance preload, the same release, then the vibration pulse: the held
+/// trigger is already past a Weapon snap's zones, so a Weapon effect there
+/// would be masked by the existing threshold instead of clicking. The title
+/// effect is restored unchanged afterwards.
+fn gear_click_phase(
+    click: &GearClick,
+    now: u64,
+    title_effect: bool,
+) -> Option<super::ps5_trigger::Trigger> {
+    if now < click.start {
+        return None;
+    }
+    let elapsed = now - click.start;
+    let release = gear_release_ms();
+    let vib_ms = gear_vib_ms();
+    if title_effect {
+        let press = gear_press_ms();
+        if elapsed < press {
+            Some(gear_press_effect())
+        } else if elapsed < press + release {
+            Some(super::ps5_trigger::Trigger::Off)
+        } else if elapsed < press + release + vib_ms {
+            Some(gear_vibe_effect())
+        } else {
+            None
+        }
+    } else {
+        let snap_ms = gear_snap_ms();
+        if elapsed < release {
+            Some(super::ps5_trigger::Trigger::Off)
+        } else if elapsed < release + snap_ms {
+            Some(click.effect)
+        } else if elapsed < release + snap_ms + vib_ms {
+            Some(gear_vibe_effect())
+        } else if elapsed < release + snap_ms + vib_ms + gear_suspend_ms() {
+            Some(super::ps5_trigger::Trigger::Off)
+        } else {
+            None
+        }
+    }
+}
+
+/// Starts a snap for a new gear-word edge, when enabled and in a vehicle.
+fn gear_click_on_edge(now: u64, left_effect: bool, right_effect: bool) {
+    let edge = larp_loader::vehicle_notch::gear_edge_ms();
+    if edge == 0 || GEAR_CLICK_EDGE.swap(edge, std::sync::atomic::Ordering::Relaxed) == edge {
+        return;
+    }
+    if now.saturating_sub(GEAR_CLICK_LAST.load(std::sync::atomic::Ordering::Relaxed))
+        < GEAR_CLICK_COOLDOWN_MS
+        || !larp_loader::vehicle_notch::in_player_vehicle(now)
+    {
+        return;
+    }
+    GEAR_CLICK_LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+    *GEAR_CLICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(GearClick {
+        start: now,
+        effect: gear_click_effect(),
+    });
+    tracing::info!(
+        gear_words = format_args!("{:#010x}", larp_loader::vehicle_notch::gear_words()),
+        left_threshold = left_effect,
+        right_threshold = right_effect,
+        "gear snap: heavy trigger click"
+    );
+}
+
 /// The effects to send: the title's own effects (from the hook) when it
 /// built any this frame, otherwise the trigger levels GameInput's
 /// `SetRumble` carries, scaled by the active [`trigger_intensity`].
 pub(super) fn triggers() -> Triggers {
+    let effect = triggers_inner();
+    if trigger_log_enabled() {
+        static LAST: std::sync::Mutex<Option<Triggers>> = std::sync::Mutex::new(None);
+        let mut guard = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard != Some(effect) {
+            tracing::info!(
+                left = ?effect.left,
+                right = ?effect.right,
+                "adaptive trigger effect"
+            );
+            *guard = Some(effect);
+        }
+    }
+    effect
+}
+
+fn triggers_inner() -> Triggers {
     if RELEASING.load(std::sync::atomic::Ordering::Acquire)
         || !super::Feedback::current().enabled()
         || !enabled()
@@ -416,11 +692,59 @@ pub(super) fn triggers() -> Triggers {
     if intensity == super::ps5_trigger::Intensity::Off {
         return Triggers::default();
     }
-    let raw = per_trigger(lock_triggers(&HOOKED), lock_triggers(&LEVELS));
-    Triggers {
+    // Scale the title's resistance/vibration classes before the intensity and
+    // per-trigger merge; a resistance scaled to zero releases its trigger so
+    // the SetRumble level (if any) shows through.
+    let (res, max_strength, vib) =
+        (trigger_resistance_scale(), trigger_max_strength(), trigger_vibration_scale());
+    let edit = |t: Triggers| Triggers {
+        left: super::ps5_trigger::scale_effect(t.left, res, max_strength, vib),
+        right: super::ps5_trigger::scale_effect(t.right, res, max_strength, vib),
+    };
+    let raw = per_trigger(edit(lock_triggers(&HOOKED)), edit(lock_triggers(&LEVELS)));
+    let title = Triggers {
         left: super::ps5_trigger::scale_encoded(raw.left, intensity),
         right: super::ps5_trigger::scale_encoded(raw.right, intensity),
+    };
+    if gear_click_enabled() {
+        let now = larp_loader::vehicle_notch::now_ms();
+        let left_effect = trigger_has_effect(&title.left);
+        let right_effect = trigger_has_effect(&title.right);
+        gear_click_on_edge(now, left_effect, right_effect);
+        let click = *GEAR_CLICK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(click) = click {
+            let left = gear_click_phase(&click, now, left_effect);
+            let right = gear_click_phase(&click, now, right_effect);
+            if left.is_some() || right.is_some() {
+                let mut out = title;
+                if let Some(effect) = left {
+                    out.left = super::ps5_trigger::encode(effect);
+                }
+                if let Some(effect) = right {
+                    out.right = super::ps5_trigger::encode(effect);
+                }
+                return out;
+            }
+        }
     }
+    // Crash hybrid: the triggers vibrate for the first ~0.30 s of a crash
+    // (full-strength 0x26 pulse decaying with the crash envelope) instead of
+    // only holding resistance. The gear click above takes priority.
+    if let Some((t, amp)) = super::haptics::crash_state_now()
+        && t <= 0.12
+    {
+        let decay = (-t / 0.045f32).exp();
+        let amplitude = ((amp * decay * 8.0).round() as i32).clamp(1, 8) as u8;
+        let effect = super::ps5_trigger::encode(super::ps5_trigger::Trigger::Vibration {
+            position: 0,
+            amplitude,
+            frequency: 70,
+        });
+        return Triggers { left: effect, right: effect };
+    }
+    title
 }
 
 /// Each trigger's effect: the title's own (from the hook) when it has one on
@@ -952,6 +1276,18 @@ pub(super) fn rumble_report(
     rumble_report_with_lightbar(pad, bluetooth, length, low, high, triggers, None)
 }
 
+pub(super) fn rumble_speeds_for_pad(
+    kind: Sony,
+    raw: (u16, u16),
+    tuning: impl FnOnce() -> super::feedback::DualSenseRumbleTuning,
+) -> (u16, u16) {
+    if kind == Sony::DualSense {
+        tuning().apply(raw.0, raw.1)
+    } else {
+        raw
+    }
+}
+
 pub(super) fn rumble_report_with_lightbar(
     pad: Sony,
     bluetooth: bool,
@@ -961,8 +1297,23 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    encode_report(pad, bluetooth, length, (low, high), triggers, lightbar, true)
+}
+
+// SDL 3.4.22 HIDAPI_DriverPS5_UpdateEffects: the v2 emulation bit is in
+// enableBits3, not enableBits1. Stop by clearing both rumble selectors.
+fn encode_report(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    speeds: (u16, u16),
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    enhanced: bool,
+) -> Vec<u8> {
+    let (low, high) = speeds;
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
+    let min_usb = if pad == Sony::DualSense {
         48
     } else {
         32
@@ -1000,6 +1351,20 @@ pub(super) fn rumble_report_with_lightbar(
         Sony::DualSense => common + 2,
         Sony::DualShock4 => common + 3,
     };
+    // Only old firmware needs the legacy half-strength encoding.
+    let (low, high) = if pad == Sony::DualSense && !enhanced {
+        (low >> 1, high >> 1)
+    } else {
+        (low, high)
+    };
+    if pad == Sony::DualSense {
+        if low == 0 && high == 0 {
+            r[common] = 0;
+        } else if enhanced {
+            r[common] = 0x02;
+            r[common + 38] |= 0x04;
+        }
+    }
     r[motors] = high;
     r[motors + 1] = low;
     match pad {
@@ -1042,6 +1407,20 @@ pub(super) fn rumble_report_with_lightbar(
         r[74..].copy_from_slice(&crc.to_le_bytes());
         r.resize(length.max(78), 0);
     }
+    r
+}
+
+// Prime emulation on the zero -> moving edge without touching LEDs or triggers.
+fn rumble_start(bluetooth: bool, length: usize) -> Vec<u8> {
+    if !bluetooth {
+        let mut r = vec![0; length.max(48)];
+        r[..2].copy_from_slice(&[2, 2]);
+        return r;
+    }
+    let mut r = vec![0; length.max(78)];
+    r[..4].copy_from_slice(&[0x31, 0, 0x10, 0x02]);
+    let crc = crc32(&[&[0xa2], &r[..74]]);
+    r[74..78].copy_from_slice(&crc.to_le_bytes());
     r
 }
 
@@ -1703,6 +2082,53 @@ mod host {
         bluetooth: bool,
     }
 
+    // Keep polling input while output is failing. Retry the latest state
+    // rather than queueing stale effects. Shutdown writes bypass this gate.
+    #[derive(Default)]
+    struct OutputRetry {
+        retry_at: Option<Instant>,
+    }
+
+    impl OutputRetry {
+        fn ready(&self, now: Instant) -> bool {
+            self.retry_at.is_none_or(|at| now >= at)
+        }
+
+        // Return true only on the first failure of an outage.
+        fn failed(&mut self, now: Instant) -> bool {
+            self.retry_at.replace(now + Duration::from_millis(50)).is_none()
+        }
+    }
+
+    #[test]
+    fn output_retry_limits_failures_and_resets_on_recovery() {
+        let mut retry = OutputRetry::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert!(retry.ready(now));
+        assert!(retry.failed(now));
+        assert!(!retry.ready(at(49)));
+        assert!(retry.ready(at(50)));
+        assert!(!retry.failed(at(50)));
+        assert!(!retry.ready(at(99)));
+        assert!(retry.ready(at(100)));
+        retry = OutputRetry::default();
+        assert!(retry.ready(at(100)));
+        assert!(retry.failed(at(100)));
+    }
+
+    fn enhanced_rumble(firmware: u16) -> bool {
+        firmware == 0 || firmware >= 0x0224
+    }
+
+    #[test]
+    fn dualsense_firmware_boundary_and_unknown_fallback() {
+        assert!(enhanced_rumble(0));
+        assert!(!enhanced_rumble(0x0223));
+        assert!(enhanced_rumble(0x0224));
+        assert!(enhanced_rumble(0x0630));
+    }
+
     /// Reads reports until the pad goes away, then forgets it. Between
     /// reports it sends the pad the motor speeds the title asked for, when
     /// they changed: here rather than on the title's thread, which a write
@@ -1745,7 +2171,21 @@ mod host {
             right: [0xFF; 11],
         };
         let mut sent_lightbar: Option<[u8; 3]> = None;
-        let mut write_failed = false;
+        let mut retry = OutputRetry::default();
+        // SDL HIDAPI PS5 uses bytes 44..46 of feature 0x20. Firmware may
+        // be unavailable over Bluetooth; follow SDL's fallback in that case.
+        let enhanced = if kind == Sony::DualSense {
+            let fw = if reports.feature.len() >= 46 && feature(handle, 0x20, &mut reports.feature) {
+                u16::from_le_bytes([reports.feature[44], reports.feature[45]])
+            } else {
+                0
+            };
+            let v2 = enhanced_rumble(fw);
+            tracing::info!(fw, v2, bluetooth, "DualSense rumble mode");
+            v2
+        } else {
+            false
+        };
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
@@ -1756,30 +2196,51 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
-            let wanted = request.speeds();
+            let raw_wanted = request.speeds();
+            let mut wanted = super::rumble_speeds_for_pad(
+                kind,
+                raw_wanted,
+                super::super::feedback::DualSenseRumbleTuning::current,
+            );
+            // Crash hybrid: a large raw SetRumble spike drives both classic
+            // motors at full decaying strength for a short window even while
+            // in-vehicle motor rumble is muted, alongside the deep coil blast.
+            // DualSense only: DualShock 4 has no voice-coil crash path.
+            if kind == Sony::DualSense
+                && let Some(speed) = super::super::haptics::crash_classic_speed()
+            {
+                wanted = (speed, speed);
+            }
             let wanted_triggers = triggers();
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
             if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
                 && reports.output > 0
                 && !wrote.is_null()
+                && retry.ready(Instant::now())
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
-                let report = rumble_report_with_lightbar(
+                let start = kind == Sony::DualSense
+                    && (sent.0 >> 8, sent.1 >> 8) == (0, 0)
+                    && (wanted.0 >> 8, wanted.1 >> 8) != (0, 0);
+                if start {
+                    let _ = write(handle, wrote, &super::rumble_start(bluetooth, reports.output));
+                }
+                let report = super::encode_report(
                     kind,
                     bluetooth,
                     reports.output,
-                    wanted.0,
-                    wanted.1,
+                    wanted,
                     outgoing_triggers,
                     lightbar,
+                    enhanced,
                 );
-                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
-                {
-                    write_failed = true;
+                if write(handle, wrote, &report) {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                    retry = OutputRetry::default();
+                } else if retry.failed(Instant::now()) && !RELEASING.load(Ordering::Acquire) {
                     tracing::info!(
                         pad = kind.name(),
                         bluetooth,
@@ -2089,6 +2550,41 @@ mod tests {
     }
 
     #[test]
+    fn gear_click_lets_go_then_clicks_then_resumes() {
+        use super::{GearClick, gear_click_effect, gear_click_phase};
+        use super::super::ps5_trigger::Trigger;
+        let click = GearClick { start: 1000, effect: gear_click_effect() };
+        let encoded = super::super::ps5_trigger::encode(click.effect);
+        assert_eq!(encoded[0], 0x25);
+        assert_eq!(encoded[3] & 7, 7); // strength 8 -> force 7
+        let vibe = super::super::ps5_trigger::encode(super::gear_vibe_effect());
+        assert_eq!(vibe[0], 0x26);
+        // Free trigger: release -> weapon snap -> trigger vibration -> title resumes.
+        assert!(gear_click_phase(&click, 999, false).is_none());
+        assert_eq!(gear_click_phase(&click, 1000, false), Some(Trigger::Off));
+        assert_eq!(gear_click_phase(&click, 1069, false), Some(Trigger::Off));
+        assert_eq!(gear_click_phase(&click, 1070, false), Some(click.effect));
+        assert_eq!(gear_click_phase(&click, 1114, false), Some(click.effect));
+        assert_eq!(gear_click_phase(&click, 1115, false), Some(super::gear_vibe_effect()));
+        assert_eq!(gear_click_phase(&click, 1179, false), Some(super::gear_vibe_effect()));
+        // No post-click suspension by default: pressure resumes right away.
+        assert!(gear_click_phase(&click, 1180, false).is_none());
+        // Trigger with a title threshold: resistance preload -> release ->
+        // trigger vibration -> title threshold resumes unchanged.
+        assert!(gear_click_phase(&click, 999, true).is_none());
+        assert_eq!(gear_click_phase(&click, 1000, true), Some(super::gear_press_effect()));
+        assert_eq!(gear_click_phase(&click, 1024, true), Some(super::gear_press_effect()));
+        assert_eq!(gear_click_phase(&click, 1025, true), Some(Trigger::Off));
+        assert_eq!(gear_click_phase(&click, 1094, true), Some(Trigger::Off));
+        assert_eq!(gear_click_phase(&click, 1095, true), Some(super::gear_vibe_effect()));
+        assert_eq!(gear_click_phase(&click, 1159, true), Some(super::gear_vibe_effect()));
+        assert!(gear_click_phase(&click, 1160, true).is_none());
+        let press = super::super::ps5_trigger::encode(super::gear_press_effect());
+        assert_eq!(press[0], 0x21);
+        assert_eq!(u16::from_le_bytes([press[1], press[2]]), 0x03ff);
+    }
+
+    #[test]
     fn a_playstation_pad_is_found_by_its_device_path() {
         use super::{Sony, in_path};
         let usb = r"\\?\HID#VID_054C&PID_0CE6&MI_03#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
@@ -2341,10 +2837,90 @@ mod tests {
     }
 
     #[test]
+    fn dualsense_v2_preserves_motor_levels_and_trigger_payload() {
+        let mut triggers = Triggers::default();
+        triggers.right = encode_multi_position(0x21, [2; 10], 0);
+        for level in 0..=255u16 {
+            let report = rumble_report(
+                Sony::DualSense,
+                true,
+                78,
+                level << 8,
+                (255 - level) << 8,
+                triggers,
+            );
+            assert_eq!((report[6], report[5]), (level as u8, (255 - level) as u8));
+            assert_eq!(&report[13..24], &triggers.right);
+            assert_eq!(report[3], 0x02 | 0x04);
+            assert_eq!(report[41], 0x04);
+        }
+    }
+
+    #[test]
+    fn dualsense_rumble_start_run_stop_and_legacy() {
+        let start = rumble_start(true, 547);
+        let usb = rumble_start(false, 48);
+        assert_eq!(&usb[..4], &[2, 2, 0, 0]);
+        let run_usb = encode_report(
+            Sony::DualSense,
+            false,
+            48,
+            (32768, 16384),
+            Triggers::default(),
+            None,
+            true,
+        );
+        assert_eq!(
+            (run_usb[1], run_usb[39], run_usb[4], run_usb[3]),
+            (2, 4, 128, 64)
+        );
+        assert_eq!(start[3], 2);
+        let t = Triggers::default();
+        let run = encode_report(
+            Sony::DualSense,
+            true,
+            547,
+            (32768, 16384),
+            t,
+            Some([1, 2, 3]),
+            true,
+        );
+        assert_eq!((run[3], run[41], run[6], run[5]), (2, 6, 128, 64));
+        let stop = encode_report(Sony::DualSense, true, 547, (0, 0), t, None, true);
+        assert_eq!((stop[3], stop[41], stop[6], stop[5]), (0, 0, 0, 0));
+        let old = encode_report(Sony::DualSense, true, 547, (32768, 16384), t, None, false);
+        assert_eq!((old[3], old[41], old[6], old[5]), (3, 0, 64, 32));
+        for r in [start, run, stop, old] {
+            assert_eq!(&r[74..78], &crc32(&[&[0xa2], &r[..74]]).to_le_bytes());
+        }
+    }
+
+    // Use only entry points that also exist before the rumble fix, so the
+    // regression reproduces as a failed assertion on the parent revision.
+    #[test]
+    fn dualsense_rumble_selectors_follow_motor_state_on_both_transports() {
+        for (bluetooth, len, base) in [(false, 48, 1), (true, 547, 3)] {
+            let selectors = |r: &[u8]| (r[base] & 0x03, r[base + 38] & 0x04);
+            let report = |low, high| {
+                rumble_report(Sony::DualSense, bluetooth, len, low, high, Triggers::default())
+            };
+            assert_eq!(selectors(&report(0, 0)), (0, 0));
+            assert_eq!(selectors(&report(0x0100, 0)), (2, 4));
+            assert_eq!(selectors(&report(0, 0x0100)), (2, 4));
+            assert_eq!(selectors(&report(0xff, 0xff)), (0, 0));
+            for reset in [false, true] {
+                let release = release_report(Sony::DualSense, bluetooth, len, reset);
+                assert_eq!(selectors(&release), (0, 0));
+                assert_eq!(release[base] & 0x0c, 0x0c);
+            }
+        }
+    }
+
+    #[test]
     fn rumble_reports_put_the_motors_where_sony_reads_them() {
         let r = rumble_report(Sony::DualSense, false, 48, 0xFF00, 0x8000, Triggers::default());
         assert_eq!(r.len(), 48);
-        assert_eq!(&r[..5], &[0x02, 0x03, 0x00, 0x80, 0xFF]);
+        assert_eq!(&r[..5], &[0x02, 0x02, 0x00, 0x80, 0xFF]);
         let r = rumble_report(Sony::DualShock4, false, 32, 0x1000, 0x2000, Triggers::default());
         assert_eq!(r.len(), 32);
         assert_eq!(&r[..6], &[0x05, 0x01, 0x00, 0x00, 0x20, 0x10]);
@@ -2360,7 +2936,7 @@ mod tests {
             }
         }
         let r = rumble_report(Sony::DualSense, true, 547, 0xFFFF, 0, Triggers::default());
-        assert_eq!(&r[..7], &[0x31, 0x00, 0x10, 0x03, 0x00, 0x00, 0xFF]);
+        assert_eq!(&r[..7], &[0x31, 0x00, 0x10, 0x02, 0x00, 0x00, 0xFF]);
         let r = rumble_report(Sony::DualShock4, true, 547, 0xFFFF, 0, Triggers::default());
         assert_eq!(&r[..8], &[0x11, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF]);
     }
@@ -2372,14 +2948,14 @@ mod tests {
             left: [0x03, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
         };
         let r = rumble_report(Sony::DualSense, false, 48, 0, 0, triggers);
-        assert_eq!(r[1], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[1], 0x04 | 0x08);
         assert_eq!(&r[11..22], &triggers.right);
         assert_eq!(&r[22..33], &triggers.left);
 
         // Bluetooth moves the shared part three bytes in, so the effects do
         // too.
         let r = rumble_report(Sony::DualSense, true, 547, 0, 0, triggers);
-        assert_eq!(r[3], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[3], 0x04 | 0x08);
         assert_eq!(&r[13..24], &triggers.right);
         assert_eq!(&r[24..35], &triggers.left);
 
@@ -2551,7 +3127,7 @@ mod tests {
     fn exit_release_report_releases_both_triggers_and_stops_motors() {
         let usb = release_report(Sony::DualSense, false, 48, false);
         assert_eq!(usb[0], 0x02);
-        assert_eq!(usb[1], 0x03 | 0x04 | 0x08);
+        assert_eq!(usb[1], 0x04 | 0x08);
         assert_eq!(usb[2] & 0x04, 0); // lightbar untouched
         assert_eq!((usb[3], usb[4]), (0, 0)); // motors off
         assert_eq!(&usb[11..22], &effect_off()); // R2 off (0x05)
@@ -2559,7 +3135,7 @@ mod tests {
 
         let bt = release_report(Sony::DualSense, true, 547, true);
         assert_eq!(bt[0], 0x31);
-        assert_eq!(bt[3], 0x03 | 0x04 | 0x08);
+        assert_eq!(bt[3], 0x04 | 0x08);
         assert_eq!(bt[4] & 0x04, 0x04); // lightbar reset requested
         assert_eq!((bt[5], bt[6]), (0, 0));
         assert_eq!(&bt[13..24], &effect_off());
@@ -2813,6 +3389,28 @@ mod tests {
         // Late `set_levels` during shutdown must not repopulate trigger state.
         set_levels(super::super::Feedback::current(), 1.0, 1.0);
         assert_eq!(triggers(), Triggers::default());
+    }
+
+    #[test]
+    fn hid_rumble_dispatch_tunes_only_dualsense_pads() {
+        let tuning = super::super::feedback::DualSenseRumbleTuning {
+            gain: 5.0,
+            mirror_motors: true,
+            shaped: false,
+        };
+        assert_eq!(
+            rumble_speeds_for_pad(Sony::DualSense, (0, 2559), || tuning),
+            (12795, 12795)
+        );
+        assert_eq!(
+            rumble_speeds_for_pad(Sony::DualSense, (0, 0), || tuning),
+            (0, 0)
+        );
+        // DualShock 4 must not even evaluate the DualSense tuning loader.
+        assert_eq!(
+            rumble_speeds_for_pad(Sony::DualShock4, (0, 2559), || panic!("tuning should not be loaded for DualShock 4")),
+            (0, 2559)
+        );
     }
 
     /// With a pad connected: rumbles each PlayStation pad for a second, then

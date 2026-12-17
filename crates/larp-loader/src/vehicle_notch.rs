@@ -22,7 +22,7 @@
 //! accelerate action; here it is the pad's right trigger after its dead zone
 //! (pad +0x4c), the trigger the notch is shown on.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// The producer's call in its caller `0x140d1ab40`, and the producer.
 const CALL_SITE: usize = 0xd1_ab6a;
@@ -62,6 +62,44 @@ static RECORDED: AtomicU32 = AtomicU32::new(0xbf80_0000);
 static PAD: AtomicUsize = AtomicUsize::new(0);
 /// The last decision logged, to log changes only.
 static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The shared clock: one epoch for the wheel flag, the gear words and the
+/// gear-shift trigger click in larp-hle.
+pub fn now_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64
+}
+/// When the notch producer last saw the player in a non-class-8 vehicle.
+static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
+/// Last vehicle pointer the notch producer saw, to reset gear words on a car
+/// change (out of a car the producer stops being called).
+static LAST_VEHICLE: AtomicUsize = AtomicUsize::new(0);
+/// The last two COMPONENT_17 words, packed (a << 16 | b); invalid (0xffff)
+/// until the first geared read so entering a car is not a gear edge.
+static GEAR_WORDS: AtomicU32 = AtomicU32::new(0xffff_ffff);
+/// When the COMPONENT_17 words last changed between two geared states.
+static GEAR_EDGE_MS: AtomicU64 = AtomicU64::new(0);
+const WHEEL_HOLD_MS: u64 = 500;
+
+/// True while the producer last saw the player in a car within the hold
+/// window. Out of a car the producer stops being called, so a stale stamp
+/// ages out on its own.
+pub fn in_player_vehicle(now: u64) -> bool {
+    now.saturating_sub(LAST_WHEEL_MS.load(Ordering::Relaxed)) < WHEEL_HOLD_MS
+}
+
+/// The last two COMPONENT_17 words the producer saw (diagnostics: whether
+/// they track the gear).
+pub fn gear_words() -> u32 {
+    GEAR_WORDS.load(Ordering::Relaxed)
+}
+
+/// When the component-17 words last changed between two geared states. The
+/// gear-shift trigger click fires on each new edge.
+pub fn gear_edge_ms() -> u64 {
+    GEAR_EDGE_MS.load(Ordering::Relaxed)
+}
 
 /// Enables or disables the PS5 R2 notch at runtime (e.g. when a PlayStation
 /// pad connects or disconnects after startup).
@@ -154,6 +192,16 @@ unsafe fn notch(owner: usize, player: usize) {
         if class == 8 {
             return;
         }
+        let now = now_ms();
+        let last_vehicle = LAST_VEHICLE.swap(vehicle, Ordering::Relaxed);
+        let reentered = last_vehicle != vehicle
+            || now.saturating_sub(LAST_WHEEL_MS.load(Ordering::Relaxed)) >= WHEEL_HOLD_MS;
+        if reentered {
+            // Entering a car is never a gear edge: keep the first read from
+            // comparing against the previous car's words.
+            GEAR_WORDS.store(0xffff_ffff, Ordering::Relaxed);
+        }
+        LAST_WHEEL_MS.store(now, Ordering::Relaxed);
         let vehicle_id = *((vehicle + 156) as *const u32);
         let mode = at::<Mode>(CONTROL_MODE)(player);
         let simple = (mode & !2) == 0 || mode == 3;
@@ -166,7 +214,28 @@ unsafe fn notch(owner: usize, player: usize) {
         };
         let geared = match at::<Lookup>(COMPONENT_17)(vehicle_id) {
             0 => false,
-            c => *((c + 0x5d0) as *const u16) != 0xffff && *((c + 0x5d8) as *const u16) != 0xffff,
+            c => {
+                let a = *((c + 0x5d0) as *const u16);
+                let b = *((c + 0x5d8) as *const u16);
+                let gears = (u32::from(a) << 16) | u32::from(b);
+                let prev = GEAR_WORDS.swap(gears, Ordering::Relaxed);
+                let now_geared = a != 0xffff && b != 0xffff;
+                let prev_geared =
+                    (prev >> 16) != 0xffff && (prev & 0xffff) != 0xffff;
+                if prev != gears {
+                    if now_geared && prev_geared {
+                        GEAR_EDGE_MS.store(now_ms(), Ordering::Relaxed);
+                    }
+                    if LOG.load(Ordering::Relaxed) != 0 {
+                        tracing::info!(
+                            prev = format_args!("{prev:#010x}"),
+                            gears = format_args!("{gears:#010x}"),
+                            "gear words changed (component 17)"
+                        );
+                    }
+                }
+                now_geared
+            }
         };
         let throttle = throttle();
         let mut recorded = f32::from_bits(RECORDED.load(Ordering::Relaxed));
