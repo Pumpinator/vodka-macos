@@ -27,6 +27,7 @@ GPTK_LINK = "https://developer.apple.com/download/all/?q=Game%20Porting%20Toolki
 # At 1080p output, keep launcher presets at 720p internal or above.
 RENDER_SCALES = {"quality": "0.66666667", "ultra-quality": "0.77", "native": "1.0"}
 OUTPUT_SIZES = {"720p": "1280x720", "1080p": "1920x1080", "4k": "3840x2160"}
+FSR4_MODES = ("off", "full", "lossy", "full-rg", "lite", "lite-rg")
 SERIES_S_SCALES = {"720p": "1.0", "1080p": RENDER_SCALES["quality"], "4k": "0.33333334"}
 
 
@@ -381,6 +382,8 @@ def main():
     parser.add_argument("--output", choices=(*OUTPUT_SIZES, "auto"), help="4k defaults to 720p input. auto matches the main display aspect")
     parser.add_argument("--render-mode", choices=RENDER_SCALES, help="internal render scale for this launch")
     parser.add_argument("--fps", choices=("20", "25", "30", "40", "60"), help="game FPS cap before frame generation")
+    parser.add_argument("--fsr4", choices=FSR4_MODES, help="replace MetalFX temporal upscaling with native FSR 4 for this launch")
+    parser.add_argument("--fsr4-src", help="path to cloned pikandchute/fsr4-native-macos repository")
     intro = parser.add_mutually_exclusive_group()
     parser.set_defaults(start_mode="quick")
     intro.add_argument("--quick-start", dest="start_mode", action="store_const", const="quick",
@@ -461,6 +464,12 @@ def main():
         os.environ["LARP_UPSCALER_SCALE"] = SERIES_S_SCALES["4k"]
     if args.fps:
         os.environ["LARP_FRAME_RATE"] = args.fps
+    if args.fsr4 == "off":
+        os.environ.pop("VODKA_FSR4", None)
+    elif args.fsr4:
+        os.environ["VODKA_FSR4"] = args.fsr4
+    if args.fsr4_src:
+        os.environ["VODKA_FSR4_SRC"] = str(Path(args.fsr4_src).expanduser().resolve())
     console = ["--console", args.console] if args.console else []
     title_args = [] if args.start_mode == "full" else ["--", "-skipToIIS"]
     if args.start_mode == "quick":
