@@ -16996,6 +16996,7 @@ impl<'a> Lower<'a> {
             return false;
         }
         let mut saw_int = false;
+        let depth_sentinel = super::by_hash::current_hash() == 0xf987_c560_98b9_faff && super::host_metal();
         let mut float_use = false;
         while let Some(val) = work.pop() {
             for &phi in r.phis.get(&val).into_iter().flatten() {
@@ -17026,12 +17027,15 @@ impl<'a> Lower<'a> {
                 // `0xffff_ffff` is an integer texel ("nothing written" in
                 // an atomic-min depth target) whatever its other uses: a
                 // float load would not keep it.
-                if is_u32_sentinel_cmp(u, &regs) {
+                if depth_sentinel && is_u32_sentinel_cmp(u, &regs) {
                     return true;
                 }
                 if is_int_only_consumer(u, &regs) {
                     saw_int = true;
                     continue;
+                }
+                if !depth_sentinel {
+                    return false;
                 }
                 float_use = true;
             }
@@ -19761,11 +19765,29 @@ pub(super) mod int_image_load_tests {
         // As PS_DownsampleColorAndCoC (f987c56098b9faff): an R32_UINT
         // atomic-min depth texel used as float and tested against -1.
         let v_cmp_ne_u32_vcc_m1_v5 = 0x7C00_0000 | (0xC5 << 17) | (5 << 9) | 193;
-        let names = dxil_names(&emit_image_load_cs(&[
-            vop2(0x04, 6, 5, 242), // v_mul_legacy_f32 v6, 1.0, v5
+        // Keep process-wide Metal settings out of parallel shader tests.
+        const CHILD: &str = "VODKA_TEST_METAL_SENTINEL";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}");
+            return;
+        }
+        let emit = || dxil_names(&emit_image_load_cs(&[
+            vop2(0x04, 6, 5, 242),
             v_cmp_ne_u32_vcc_m1_v5,
-            vop2(0x01, 0, 6, 128), // v_cndmask_b32 v0, 0, v6, vcc
+            vop2(0x01, 0, 6, 128),
         ]));
+        let _guard = super::super::by_hash::enter_hash(0xf987_c560_98b9_faff);
+        assert!(emit().iter().any(|n| n == "dx.op.textureLoad.f32"));
+        super::super::set_host_metal(true);
+        {
+            let _other = super::super::by_hash::enter_hash(1);
+            assert!(emit().iter().any(|n| n == "dx.op.textureLoad.f32"));
+        }
+        let names = emit();
         assert!(names.iter().any(|n| n == "dx.op.textureLoad.i32"), "{names:?}");
         assert!(!names.iter().any(|n| n == "dx.op.textureLoad.f32"), "{names:?}");
     }

@@ -2064,6 +2064,57 @@ extern "system" fn clear_rtv(
     }
 }
 
+// The barriers cover the entire texture. Only use them when the RTV and
+// the explicit uint UAV both select its single subresource.
+fn sentinel_target(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    rtv: Option<windows::Win32::Graphics::Direct3D12::D3D12_RENDER_TARGET_VIEW_DESC>,
+) -> bool {
+    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1
+        || !matches!(desc.Format, DXGI_FORMAT_R32_UINT | DXGI_FORMAT_R32_TYPELESS)
+        || desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
+    {
+        return false;
+    }
+    let Some(view) = rtv else { return desc.Format == DXGI_FORMAT_R32_UINT };
+    if view.Format != DXGI_FORMAT_R32_UINT || view.ViewDimension != D3D12_RTV_DIMENSION_TEXTURE2D {
+        return false;
+    }
+    // SAFETY: the dimension selects the Texture2D member.
+    let slice = unsafe { view.Anonymous.Texture2D };
+    slice.MipSlice == 0 && slice.PlaneSlice == 0
+}
+
+#[test]
+fn sentinel_target_requires_one_matching_uint_view() {
+    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    let mut desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        MipLevels: 1, DepthOrArraySize: 1, Format: DXGI_FORMAT_R32_UINT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    assert!(sentinel_target(&desc, None));
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    assert!(!sentinel_target(&desc, None));
+    let view = D3D12_RENDER_TARGET_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_UINT, ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
+        ..Default::default()
+    };
+    assert!(sentinel_target(&desc, Some(view)));
+    assert!(!sentinel_target(&desc, Some(D3D12_RENDER_TARGET_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_FLOAT, ..view
+    })));
+    desc.MipLevels = 2;
+    assert!(!sentinel_target(&desc, Some(view)));
+    desc.MipLevels = 1;
+    desc.DepthOrArraySize = 2;
+    assert!(!sentinel_target(&desc, Some(view)));
+}
+
 /// D3DMetal clears an `R32_UINT` render target to 0 where the colour is
 /// `+inf` (or any value past `u32::MAX`), not to `0xffff_ffff` as D3D12
 /// converts it. The title clears its atomic-min depth target for the
@@ -2081,82 +2132,58 @@ fn clear_uint_rtv_as_uav(
     color: &[f32; 4],
     rects: Option<&[windows::Win32::Foundation::RECT]>,
 ) -> bool {
-    use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
 
-    /// Descriptor slots, reused in turn: a slot is rewritten only after
-    /// this many more such clears, long after its list ran.
-    const SLOTS: usize = 64;
-    struct Heaps {
-        visible: ID3D12DescriptorHeap,
-        hidden: ID3D12DescriptorHeap,
-        stride: usize,
-        next: AtomicUsize,
-    }
-    static HEAPS: OnceLock<Option<Heaps>> = OnceLock::new();
-
-    if !color.iter().any(|&c| c >= u32::MAX as f32) || !larp_core::host::on_macos() {
+    if color[0] as u32 != u32::MAX || !larp_core::host::on_macos() {
         return false;
     }
     // SAFETY: a live resource.
     let desc = unsafe { texture.GetDesc() };
-    if record.desc().map_or(desc.Format, |v| v.Format) != DXGI_FORMAT_R32_UINT
-        || desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
-    {
+    if !sentinel_target(&desc, record.desc()) {
         return false;
     }
-    let Some(heaps) = HEAPS
-        .get_or_init(|| {
-            let heap = |flags| {
-                let desc = D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: SLOTS as u32,
-                    Flags: flags,
-                    NodeMask: 0,
-                };
-                // SAFETY: a valid heap description.
-                unsafe { host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc) }.ok()
-            };
-            Some(Heaps {
-                visible: heap(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)?,
-                hidden: heap(D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?,
-                // SAFETY: a plain query.
-                stride: unsafe {
-                    host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                } as usize,
-                next: AtomicUsize::new(0),
-            })
-        })
-        .as_ref()
-    else {
-        return false;
+    // Retire the GPU descriptor with the submission. A global ring could
+    // wrap while a previous list is still in flight or being recorded.
+    let heap = |flags| {
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 1,
+            Flags: flags,
+            NodeMask: 0,
+        };
+        // SAFETY: a valid heap description.
+        unsafe { host.device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc) }
     };
-    // D3D12's float to integer conversion of a clear colour: saturating,
-    // NaN to 0.
+    let Ok(visible) = heap(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) else { return false };
+    let Ok(hidden) = heap(D3D12_DESCRIPTOR_HEAP_FLAG_NONE) else { return false };
+    let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_UINT,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+    };
     let values = color.map(|c| c as u32);
-    let offset = heaps.next.fetch_add(1, Relaxed) % SLOTS * heaps.stride;
-    // SAFETY: the heaps live for the process.
+    // SAFETY: both heaps have a valid first slot.
     let (visible_cpu, visible_gpu, hidden_cpu) = unsafe {
         (
-            D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heaps.visible.GetCPUDescriptorHandleForHeapStart().ptr + offset },
-            D3D12_GPU_DESCRIPTOR_HANDLE { ptr: heaps.visible.GetGPUDescriptorHandleForHeapStart().ptr + offset as u64 },
-            D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heaps.hidden.GetCPUDescriptorHandleForHeapStart().ptr + offset },
+            visible.GetCPUDescriptorHandleForHeapStart(),
+            visible.GetGPUDescriptorHandleForHeapStart(),
+            hidden.GetCPUDescriptorHandleForHeapStart(),
         )
     };
     let [to_uav, to_rtv] = crate::barriers::rtv_to_uav_around(texture);
     list.note_gpu_work();
     list.bump_indirect_epoch();
-    list.keep(&heaps.visible);
+    list.keep(&visible);
+    list.keep(texture);
     // SAFETY: an open list; fresh views of a live texture that allows
     // unordered access.
     unsafe {
-        host.device.CreateUnorderedAccessView(texture, None, None, visible_cpu);
-        host.device.CreateUnorderedAccessView(texture, None, None, hidden_cpu);
+        host.device.CreateUnorderedAccessView(texture, None, Some(&view), visible_cpu);
+        host.device.CreateUnorderedAccessView(texture, None, Some(&view), hidden_cpu);
         uses(list, record.resource, 0x4);
         crate::barriers::record_textures(&list.list, &[to_uav]);
-        list.list.SetDescriptorHeaps(&[Some(heaps.visible.clone())]);
+        list.list.SetDescriptorHeaps(&[Some(visible.clone())]);
         list.list.ClearUnorderedAccessViewUint(visible_gpu, hidden_cpu, texture, &values, rects.unwrap_or(&[]));
         crate::barriers::record_textures(&list.list, &[to_rtv]);
     }
