@@ -111,8 +111,15 @@ fn ready(upscaler: u32) -> bool {
     }
 }
 
+/// The native hook may still fall back to MetalFX on a given frame.
+pub fn fsr4_requested() -> bool {
+    larp_core::host::on_macos() && std::env::var("VODKA_FSR4_ACTIVE").as_deref() == Ok("1")
+}
+
 fn name(upscaler: u32) -> &'static str {
     match upscaler {
+        DLSS if fsr4_requested() => "FSR 4",
+        DLSS if larp_core::host::on_macos() => "MetalFX",
         DLSS => "DLSS",
         FSR => "FSR",
         XESS => "XeSS",
@@ -288,7 +295,8 @@ pub fn status() -> String {
             said.push("Series S native mode unavailable. Using Quality.".to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push("DLSS answers.".to_owned()),
+            DLSS if fsr4_requested() => said.push("FSR 4 requested.".to_owned()),
+            DLSS => said.push(format!("{} answers.", name(DLSS))),
             FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
             XESS => said.push(crate::xess::version().map_or("XeSS answers.".to_owned(), |v| format!("XeSS {v} answers."))),
             _ => {}
@@ -2167,7 +2175,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     input = format_args!("{}x{}", render[0], render[1]),
                     output = format_args!("{}x{}", upscale[0], upscale[1]),
                     perf_quality = request.quality,
-                    "DLSS: first frame evaluated"
+                    "{}: first frame evaluated", name(DLSS)
                 );
             }
             if let Some((src, strength, mode)) = sharpen_src {

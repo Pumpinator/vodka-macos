@@ -189,6 +189,25 @@ fn picture_page(key: &str) -> usize {
     }
 }
 
+fn help(def: &larp_game::settings::Setting) -> &'static str {
+    if larp_core::host::on_macos() {
+        match def.key {
+            "upscaler" => return "Selected at launch. Install the optional FSR 4 runtime and launch without an override to switch here.",
+            "upscaler_mode" => return "Internal render resolution relative to output. Series S Quality renders 1280x720 at 1920x1080.",
+            "scaling_mode" => return "The game's render scale. An active upscaler uses its own render scale instead.",
+            _ => {}
+        }
+        match def.target {
+            Target::FrameGenerator => return "MetalFX generates the intermediate frames even when FSR 4 upscales the picture.",
+            Target::FrameGeneration => return "MetalFX 2x adds one intermediate frame per rendered frame.",
+            Target::Sharpener => return "Choose AMD RCAS or CAS to sharpen the upscaled picture.",
+            Target::Sharpening => return "Sharpening strength for the upscaled picture, from off to 1.0.",
+            _ => {}
+        }
+    }
+    def.about
+}
+
 /// Visible option indices in the settings table's order.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     (0..s.opts.len())
@@ -1072,7 +1091,12 @@ fn show(s: &mut State) {
             continue;
         }
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
+        let label = if larp_core::host::on_macos() && opt.def.target == Target::Sharpener {
+            "Sharpener"
+        } else {
+            opt.def.label
+        };
+        let mut spans = vec![span(LABEL_AT, label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
@@ -1104,13 +1128,18 @@ fn show(s: &mut State) {
     }
     rows.push(rule());
     let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
+    let mut about = selected.map_or_else(Vec::new, |o| wrap(help(o.def), (COLUMNS - 2) as usize));
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
+            (Some((text, _)), _) if matches!(text.as_str(), "MetalFX" | "FSR 4") => (
+                format!("{text} selected at launch."),
+                Tone::Fixed,
+                String::new(),
+            ),
             (Some((text, _)), Some(var)) => (
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
@@ -1190,6 +1219,41 @@ mod tests {
         let mut s = open_menu();
         s.opts = crate::settings::options(&s.path, &s.file);
         s
+    }
+
+    #[test]
+    fn macos_upscaler_restart_preserves_game_and_frame_generator() {
+        let mut s = menu_with_options();
+        s.path = std::env::temp_dir().join(format!("larp-macos-menu-{}.ini", std::process::id()));
+        std::fs::write(&s.path, "[picture]\nupscaler = dlss\n").unwrap();
+        for o in &mut s.opts {
+            if matches!(o.def.target, Target::Upscaler | Target::FrameGenerator) {
+                o.env = Some(("dlss".into(), 1.0));
+            }
+        }
+        crate::settings::macos_menu(&mut s.opts, false, false);
+        assert!(!s.opts.iter().any(|o| o.def.target == Target::NeuralRendering));
+        let i = s.opts.iter().position(|o| o.def.target == Target::Upscaler).unwrap();
+        let fg = s.opts.iter().position(|o| o.def.target == Target::FrameGenerator).unwrap();
+        assert_eq!(s.opts[i].env.as_ref().unwrap().0, "MetalFX");
+        crate::settings::macos_menu(&mut s.opts, true, false);
+        assert!(on_page(&s, PICTURE_PAGE).contains(&i));
+        assert!(s.opts[i].env.is_none());
+        assert_eq!(s.opts[i].text(None), "MetalFX");
+        change(&mut s, i, Some(0));
+        assert_eq!(s.opts[i].text(s.opts[i].wanted), "FSR 4");
+        assert_eq!(s.opts[i].running, None);
+        assert_eq!(s.opts[i].queued, None);
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains("macos_upscaler = fsr4"));
+        s.opts[i].env = Some(("dlss".into(), 1.0));
+        crate::settings::macos_menu(&mut s.opts, true, true);
+        assert_eq!(s.opts[i].running, Some(0));
+        assert_eq!(s.opts[fg].env.as_ref().unwrap().0, "MetalFX");
+        change(&mut s, i, None);
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("macos_upscaler = default"));
+        assert!(saved.contains("upscaler = dlss"));
+        std::fs::remove_file(s.path).unwrap();
     }
 
     #[test]

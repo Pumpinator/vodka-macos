@@ -40,9 +40,10 @@ if [ "${1:-}" = --play ]; then
         option=$1
         case "$option" in
             --4k) output=4k ;;
+            --selective) : ;;
             --no-vsync) sync= ;;
             --check|--probe) mode="$option" ;;
-            *) echo 'Use --play [--4k | --no-vsync | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
+            *) echo 'Use --play [--4k | --selective | --no-vsync | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
         esac
         shift
     done
@@ -59,7 +60,7 @@ if [ "${1:-}" = --play ]; then
         fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then
-            set -- "$@" --prewarm
+            if [ "$option" != --selective ]; then set -- "$@" --prewarm; fi
         elif [ -f "$history/drawn-pipelines.txt" ]; then
             set -- "$@" --draw-history "$history"
         fi

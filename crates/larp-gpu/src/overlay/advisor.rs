@@ -492,6 +492,7 @@ impl Diagnosis {
             Diagnosis::Measuring => "measuring...".into(),
             Diagnosis::VramFull { usage, fix } => {
                 let fix = match fix {
+                    _ if larp_core::host::on_macos() => "lower Texture detail",
                     VramFix::NeuralRendering => "turn off NR or Texture detail",
                     VramFix::RayReconstruction => "lower Texture detail or RR",
                     VramFix::TextureDetail => "lower Texture detail or DLSS",
@@ -514,6 +515,8 @@ impl Diagnosis {
             Diagnosis::FrameCap { cap } => format!("FPS cap ({cap} FPS) - raise cap in F10"),
             Diagnosis::GpuBound { busy, fix } => {
                 let fix = match fix {
+                    GpuFix::FrameGeneration if larp_core::host::on_macos() => "enable Frame Gen or lower resolution",
+                    _ if larp_core::host::on_macos() => "lower render resolution",
                     GpuFix::NeuralRendering => "turn off Neural Rendering or lower DLSS mode",
                     GpuFix::FrameGeneration => "enable Frame Gen or lower DLSS mode",
                     GpuFix::Resolution => "lower DLSS mode or resolution",
@@ -553,6 +556,7 @@ impl Diagnosis {
         Some(match *self {
             Diagnosis::Measuring => return None,
             Diagnosis::VramFull { fix, .. } => match fix {
+                _ if larp_core::host::on_macos() => "lower Texture detail",
                 VramFix::NeuralRendering => "off NR or lower Texture detail",
                 VramFix::RayReconstruction => "lower Texture detail or off RR",
                 VramFix::TextureDetail => "lower Texture detail or DLSS",
@@ -563,6 +567,7 @@ impl Diagnosis {
             Diagnosis::FrameCap { .. } => "raise the cap in F10",
             Diagnosis::GpuBound { fix: GpuFix::NeuralRendering, .. } => "turn off Neural Rendering",
             Diagnosis::GpuBound { fix: GpuFix::FrameGeneration, .. } => "enable Frame Gen",
+            Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } if larp_core::host::on_macos() => "lower render resolution",
             Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } => "lower DLSS or resolution",
             Diagnosis::CpuBound { frame_generation: false, .. } => "Frame Gen; graphics won't help",
             Diagnosis::CpuBound { frame_generation: true, .. } => "close background apps",
@@ -783,6 +788,7 @@ pub fn alert_lines(cause: Cause) -> [String; 3] {
                 None => format!("VRAM NEARLY FULL - {VRAM_EFFECT}"),
             },
             match fix {
+                _ if larp_core::host::on_macos() => "Fix: Lower Texture detail in F10 or reduce output resolution",
                 VramFix::NeuralRendering => {
                     "Fix: Press F10 -> turn off Neural Rendering, lower Texture detail, or lower DLSS"
                 }
@@ -1461,7 +1467,7 @@ mod tests {
         for text in alert_lines(vram.unwrap()).into_iter().chain([d.summary(), d.short()]) {
             assert!(!text.contains("0.0"), "{text}");
         }
-        assert_eq!(d.summary(), "VRAM FULL - lower Texture detail or DLSS");
+        assert_eq!(d.summary(), format!("VRAM FULL - lower Texture detail{}", if larp_core::host::on_macos() { "" } else { " or DLSS" }));
         assert_eq!(d.short(), "VRAM full");
         assert!(alert_lines(vram.unwrap())[0].starts_with("VRAM NEARLY FULL - FPS drops"));
         // Without figures and without pressure nothing is full.
@@ -1633,7 +1639,11 @@ mod tests {
             alert_lines(vram),
             [
                 "VRAM NEARLY FULL (14.6 / 14.8 GB) - FPS drops, stutters & slow/blurry textures".to_owned(),
-                "Fix: Press F10 -> lower Texture detail, lower DLSS mode, or lower resolution".to_owned(),
+                if larp_core::host::on_macos() {
+                    "Fix: Lower Texture detail in F10 or reduce output resolution"
+                } else {
+                    "Fix: Press F10 -> lower Texture detail, lower DLSS mode, or lower resolution"
+                }.to_owned(),
                 format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable"),
             ]
         );
@@ -1695,11 +1705,11 @@ mod tests {
         }
         // A 128 GB card fits with room to spare.
         let big = Diagnosis::VramFull { usage: usage(1279 * GB / 10, 128 * GB), fix }.summary();
-        assert_eq!(big, "VRAM FULL (127.9/128.0 GB) - lower Texture detail or DLSS");
+        assert_eq!(big, format!("VRAM FULL (127.9/128.0 GB) - lower Texture detail{}", if larp_core::host::on_macos() { "" } else { " or DLSS" }));
         assert!(big.chars().count() + 4 <= SUMMARY_MOST);
         assert_eq!(
             Diagnosis::VramFull { usage: usage(146 * GB / 10, 148 * GB / 10), fix }.summary(),
-            "VRAM FULL (14.6/14.8 GB) - lower Texture detail or DLSS"
+            format!("VRAM FULL (14.6/14.8 GB) - lower Texture detail{}", if larp_core::host::on_macos() { "" } else { " or DLSS" })
         );
         assert_eq!(Diagnosis::CompilingShaders { left: 42 }.summary(), "Preparing pipelines (42 left)");
         assert_eq!(Diagnosis::CompilingShaders { left: 42 }.short(), "42 pipelines left");
@@ -1732,7 +1742,8 @@ mod tests {
         assert_eq!(generation(), g);
         publish(Some(Diagnosis::GpuBound { busy: 96.0, fix: GpuFix::Resolution }));
         assert_ne!(generation(), g);
-        assert_eq!(limiter().0, "GPU (96% busy) - lower DLSS mode or resolution");
+        let fix = if larp_core::host::on_macos() { "lower render resolution" } else { "lower DLSS mode or resolution" };
+        assert_eq!(limiter().0, format!("GPU (96% busy) - {fix}"));
         publish(None);
         assert_eq!(limiter(), ("measuring...".to_owned(), Tone::Dim));
     }

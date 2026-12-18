@@ -102,6 +102,11 @@ class Samples(unittest.TestCase):
         self.assertEqual(list(rates.startup(lines)), [
             (16, "Player A auto-confirmed"), (39.5, "First successful interpolation")])
 
+    def test_macos_upscaler_and_legacy_marker(self):
+        for name in ("DLSS", "MetalFX", "FSR 4"):
+            line = f"2026-01-01T00:00:38Z INFO {name}: first frame evaluated"
+            self.assertEqual(list(rates.startup([self.banner, line])), [(38, "First upscaler evaluation")])
+
     def test_only_measure_camera_lock_spanning_first_interpolation(self):
         look = "Z INFO LookInputBlock camera-look lock state changed locked="
         lock = "2026-01-01T00:00:25" + look + "true"

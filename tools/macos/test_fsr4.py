@@ -32,6 +32,35 @@ def make_synthetic_macho64(text_offset=256):
 
 
 class Fsr4Tests(unittest.TestCase):
+    def test_installed_menu_uses_only_the_pinned_hook(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, clear=True):
+            home = Path(tmp)
+            runtime = home / "fsr4-runtime-0123456789abcdef"
+            (runtime / "build").mkdir(parents=True)
+            hook = runtime / "libfsr4hook.dylib"
+            hook.write_bytes(b"reviewed")
+            (runtime / "build/runtime-msl-v1").touch()
+            with patch.object(fsr4, "ensure_runtime", return_value=runtime) as build:
+                fsr4.install(home, home / "trusted")
+                self.assertEqual(fsr4.menu_settings(home), {"VODKA_FSR4_MENU": "1"})
+                path = home / "data/7952987A/settings.ini"
+                path.parent.mkdir(parents=True)
+                path.write_text("\ufeffmacos_upscaler = default\r\nmacos_upscaler = FSR4 ; saved\r\n"
+                                "macos_upscaler = /untrusted\n# macos_upscaler = default\n")
+                with patch.object(setup, "HOME", home):
+                    env = setup.fsr4_settings(None, None)
+                    self.assertEqual(env["VODKA_FSR4"], "full-rg")
+                    self.assertEqual(env["VODKA_FSR4_INSTALLED_HOME"], str(home))
+                    self.assertNotIn("VODKA_FSR4_SRC", env)
+                    self.assertEqual(setup.fsr4_settings("off", None), {})
+                path.write_text("macos_upscaler=fsr4\nmacos_upscaler=default # reset\n")
+                self.assertNotIn("VODKA_FSR4", fsr4.menu_settings(home))
+                hook.write_bytes(b"changed")
+                self.assertEqual(fsr4.menu_settings(home), {})
+                (home / "fsr4-installed").write_text("../outside " + fsr4.sha256_file(hook))
+                self.assertIsNone(fsr4.installed_runtime(home))
+                build.assert_called_once()
+
     def test_resolution_tiers(self):
         self.assertEqual(fsr4.parse_resolution_tiers("1920x1080"), (1080,))
         self.assertEqual(fsr4.parse_resolution_tiers("1280x720"), (1080,))
@@ -145,6 +174,10 @@ class Fsr4Tests(unittest.TestCase):
             self.assertEqual((dest / "external/CrossArchitecture.framework").resolve(),
                              ext / "CrossArchitecture.framework")
             exports = fsr4.env_for_mode("full-rg", root, dest, root, current_env={"WINEDLLPATH": "stock"})
+            self.assertEqual(exports["VODKA_FSR4_ACTIVE"], "1")
+            (dest / "external/D3DMetal.framework/Versions/A/libfsr4hook.dylib").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "hook changed"):
+                fsr4.stage_patched_gptk(lib, hook, root / "cache")
             self.assertEqual(exports["D3DMETAL_RUNTIME_DIR"], str(dest))
             self.assertEqual(exports["WINEDLLPATH"], str(dest / "wine") + ":stock")
 

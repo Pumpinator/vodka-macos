@@ -372,12 +372,14 @@ def compiler(check):
 
 
 def fsr4_settings(mode, source):
-    mode = mode or os.getenv("VODKA_FSR4") or "off"
+    import fsr4
+    mode = mode or os.getenv("VODKA_FSR4")
+    if not mode:
+        return fsr4.menu_settings(HOME)
     if mode == "off":
         return {}
     if mode not in FSR4_MODES:
         raise ValueError("Unknown FSR 4 mode")
-    import fsr4
     src = fsr4.find_source_dir(source or os.getenv("VODKA_FSR4_SRC"))
     return {"VODKA_FSR4": mode, "VODKA_FSR4_SRC": str(src)}
 
@@ -409,9 +411,14 @@ def main():
     mode.add_argument("--prewarm", action="store_true", help="compile discoverable shaders, then launch with full pipeline preloading")
     mode.add_argument("--pad-test", action="store_true", help="check Switch Pro input for 15 seconds")
     args = parser.parse_args()
+    os.environ.pop("VODKA_FSR4_INSTALLED_HOME", None)
+    os.environ.pop("VODKA_FSR4_MENU", None)
     if args.fsr4 == "off":
         os.environ.pop("VODKA_FSR4", None)
-    os.environ.update(fsr4_settings(args.fsr4, args.fsr4_src))
+    use_menu = (not os.getenv("LARP_DATA_DIR") and os.getenv("D3DM_ENABLE_METALFX", "1") == "1"
+                and os.getenv("LARP_UPSCALER", "dlss") in ("dlss", "1"))
+    if args.fsr4 or os.getenv("VODKA_FSR4") or use_menu:
+        os.environ.update(fsr4_settings(args.fsr4, args.fsr4_src))
     if args.output == "720p":
         if args.render_mode not in (None, "native"):
             parser.error("720p output requires native rendering. Use --output 1080p for upscaling.")

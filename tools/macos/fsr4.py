@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -159,6 +160,56 @@ def ensure_runtime(src: Path, home: Path, tiers: tuple[int, ...], mode: str) -> 
     return runtime_dir
 
 
+def install(home: Path, src: Path) -> None:
+    """Pin a prebuilt hook. The in-game preference must never authorize a build."""
+    runtime = ensure_runtime(src, home, (1080, 2160), "full-rg")
+    digest = sha256_file(runtime / "libfsr4hook.dylib")
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        receipt = Path(tmp) / "fsr4-installed"
+        receipt.write_text(f"{runtime.name} {digest}\n", encoding="ascii")
+        receipt.replace(home / receipt.name)
+    print("FSR 4 installed. Choose Upscaler in F10 > Picture and restart VODKA.")
+
+
+def installed_runtime(home: Path) -> Path | None:
+    try:
+        name, digest = (home / "fsr4-installed").read_text(encoding="ascii").split()
+        if not re.fullmatch(r"fsr4-runtime-[0-9a-f]{16}", name):
+            return None
+        runtime = home / name
+        hook = runtime / "libfsr4hook.dylib"
+        if runtime.is_symlink() or hook.is_symlink() or not (runtime / "build/runtime-msl-v1").is_file():
+            return None
+        if sha256_file(hook) == digest:
+            return runtime
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def menu_settings(home: Path) -> dict[str, str]:
+    # Match settings/file.rs. Last valid entry wins, including a reset to default.
+    path = home / "data/7952987A/settings.ini"
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    choice = "default"
+    for line in lines:
+        key, _, value = line.partition("=")
+        value = re.split("[;#]", value, 1)[0].strip().lower()
+        if key.strip() == "macos_upscaler" and value in ("default", "fsr4"):
+            choice = value
+    if installed_runtime(home) is None:
+        if choice == "fsr4":
+            print("FSR 4 installation missing or changed. Using MetalFX.", file=sys.stderr)
+        return {}
+    env = {"VODKA_FSR4_MENU": "1"}
+    if choice == "fsr4":
+        env.update(VODKA_FSR4="full-rg", VODKA_FSR4_INSTALLED_HOME=str(home))
+    return env
+
+
 def patch_thin_macho_bytes(data: bytearray, dylib_path: str) -> bool:
     """Append an LC_LOAD_DYLIB command into header padding of a 64-bit thin Mach-O binary."""
     if len(data) < 32:
@@ -286,7 +337,10 @@ def stage_patched_gptk(gptk_lib: Path, hook_dylib: Path, home: Path) -> Path:
     key = hashlib.sha256(key_data.encode()).hexdigest()[:16]
     dest = home / f"fsr4-gptk-{key}"
     staged_shared = dest / "external/libd3dshared.dylib"
-    if staged_shared.is_file() and (dest / "external/D3DMetal.framework/Versions/A/libfsr4hook.dylib").is_file():
+    staged_hook = dest / "external/D3DMetal.framework/Versions/A/libfsr4hook.dylib"
+    if staged_shared.is_file() and staged_hook.is_file():
+        if staged_hook.is_symlink() or sha256_file(staged_hook) != sha256_file(hook_dylib):
+            raise ValueError(f"Staged FSR 4 hook changed in {dest}")
         return dest
 
     home.mkdir(parents=True, exist_ok=True)
@@ -392,6 +446,7 @@ def env_for_mode(mode: str, runtime_dir: Path, staged_gptk: Path, home: Path,
         "CX_APPLEGPTK_LIBD3DSHARED_PATH": str(staged_gptk / "external/libd3dshared.dylib"),
         "D3DMETAL_RUNTIME_DIR": str(staged_gptk),
         "WINEDLLPATH": os.pathsep.join(filter(None, [str(staged_gptk / "wine"), env.get("WINEDLLPATH")])),
+        "VODKA_FSR4_ACTIVE": "1",
         "FSR4_ROOT": str(runtime_dir),
         "FSR4_VERSION": spec["version"],
         "FSR4_PROFILE": spec["profile"],
@@ -409,6 +464,13 @@ def env_for_mode(mode: str, runtime_dir: Path, staged_gptk: Path, home: Path,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["--install"]:
+        parser.add_argument("--install", action="store_true")
+        parser.add_argument("--source", required=True, help="trusted checkout whose build code will run")
+        home = Path(os.getenv("LARP_MACOS_HOME", "~/.cache/vodka-macos")).expanduser().resolve()
+        install(home, find_source_dir(parser.parse_args().source))
+        return
+    parser.add_argument("--installed-home", default="")
     parser.add_argument("--mode", required=True, choices=tuple(MODES))
     parser.add_argument("--gptk", required=True, type=Path)
     parser.add_argument("--home", required=True, type=Path)
@@ -420,11 +482,15 @@ def main() -> None:
     if len(args.command) < 2 or args.command[0] != "--":
         parser.error("expected -- WINE EXE ...")
 
-    src = find_source_dir(args.source or None)
     home = args.home.expanduser().resolve()
     gptk = args.gptk.expanduser().resolve()
     tiers = parse_resolution_tiers(args.resolution)
-    runtime_dir = ensure_runtime(src, home, tiers, args.mode)
+    if args.installed_home:
+        runtime_dir = installed_runtime(Path(args.installed_home))
+        if runtime_dir is None or args.mode != "full-rg":
+            raise ValueError("FSR 4 installation is invalid or changed since launch")
+    else:
+        runtime_dir = ensure_runtime(find_source_dir(args.source), home, tiers, args.mode)
     staged_gptk = stage_patched_gptk(gptk, runtime_dir / "libfsr4hook.dylib", home)
     private_cx = stage_private_cx_root(Path(args.cx_root), staged_gptk, home) if args.cx_root else None
     exports = env_for_mode(args.mode, runtime_dir, staged_gptk, home, cx_root=private_cx)

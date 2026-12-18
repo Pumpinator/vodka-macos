@@ -91,6 +91,9 @@ impl Opt {
     }
 
     fn text(&self, pick: Pick) -> String {
+        if self.def.key == MACOS_UPSCALER.key {
+            return if pick.is_some() { "FSR 4" } else { "MetalFX" }.into();
+        }
         match pick {
             None if self.def.target == Target::FirstPersonFov => "Game default".to_owned(),
             Some(i) if self.def.target == Target::FirstPersonFov => format!("{} deg", self.def.choices[i].text),
@@ -535,7 +538,7 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
-    let opts = options(&path, &file);
+    let mut opts = options(&path, &file);
     for o in &opts {
         ours(o.def.target, o.written());
         if o.def.key == "frame_rate" {
@@ -543,7 +546,55 @@ pub fn load(path: PathBuf) {
             note_frame_cap(o.written());
         }
     }
+    if larp_core::host::on_macos() {
+        macos_menu(
+            &mut opts,
+            std::env::var("VODKA_FSR4_MENU").as_deref() == Ok("1"),
+            larp_gpu::dlss::fsr4_requested(),
+        );
+    }
     install(path, file, opts);
+}
+
+// Both backends use the same NGX entry point. Only replace the menu row
+// after applying LARP_UPSCALER, and never change the game's upscaler key.
+// The launcher reads macos_upscaler before starting Wine and exposes this
+// switch only for a verified installation without a command-line override.
+static MACOS_UPSCALER: Setting = Setting {
+    key: "macos_upscaler",
+    page: larp_game::settings::Page::Picture,
+    label: "Upscaler",
+    about: "Choose MetalFX or experimental FSR 4. Restart VODKA to apply. Frame generation stays on MetalFX.",
+    target: Target::Upscaler,
+    choices: &[larp_game::settings::Choice { text: "fsr4", value: 1.0 }],
+    when: When::Start("the upscaler loads when VODKA starts"),
+    env: None,
+};
+
+fn macos_menu(opts: &mut Vec<Opt>, installed: bool, fsr4: bool) {
+    // NVIDIA-only controls have no implementation on the Mac host.
+    opts.retain(|o| !matches!(
+        o.def.target,
+        Target::RayReconstruction | Target::NeuralRendering | Target::NeuralRenderingScale
+            | Target::Reflex | Target::FrameWarp | Target::FrameWarpReach
+    ));
+    for opt in opts {
+        let Some((text, value)) = &mut opt.env else { continue };
+        if *value != 1.0 {
+            continue;
+        }
+        match opt.def.target {
+            Target::Upscaler if installed => {
+                opt.def = &MACOS_UPSCALER;
+                opt.env = None;
+                opt.running = fsr4.then_some(0);
+                opt.wanted = opt.running;
+            }
+            Target::Upscaler if fsr4 => *text = "FSR 4".into(),
+            Target::Upscaler | Target::FrameGenerator => *text = "MetalFX".into(),
+            _ => {}
+        }
+    }
 }
 
 /// The last valid file choice wins, with environment overrides taking
@@ -567,6 +618,9 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         );
     }
     for e in file.entries() {
+        if e.key == MACOS_UPSCALER.key {
+            continue; // Read by the Mac launcher, never applied as a game setting.
+        }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
             tracing::warn!(
                 "settings: {} line {}: unknown key `{}`, ignored",

@@ -58,6 +58,13 @@ class Start(unittest.TestCase):
         self.assertEqual(self.options("--play", "--no-vsync"), [a for a in expected if a != "--vsync"])
         self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--vsync", "--play"])
 
+    def test_selective_skips_only_full_prewarm_and_keeps_the_launch_guard(self):
+        full = self.options("--play")
+        self.assertEqual(self.options("--play", "--selective"), full[:-1])
+        self.assertEqual(self.options("--play", "--selective", "--fsr4", "off"), full[:-1])
+        self.assertEqual(self.invoke("--play", "--selective", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
+        self.assertEqual(self.invoke("--play", "--selective", "--4k").returncode, 2)
+
     def test_auto_selects_crossarch_on_supported_macs_with_arm_wine(self):
         self.pref.unlink()
         self.assertEqual(self.options(), ["setup.py"])

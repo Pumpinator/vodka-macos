@@ -126,7 +126,7 @@ with cached shaders. To use selective loading for one session at the same
 resolution with VSync, close the game and run
 
 ```sh
-./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play
+./start-macos.sh --play --selective
 ```
 
 With selective loading, new material and render settings can cause first-use
@@ -175,6 +175,9 @@ full preparation for one session and `--quick-start` returns to selective loadin
   DXR and 2× frame generation. If MetalFX interpolation fails repeatedly, VODKA
   uses motion-vector interpolation via D3DMetal. For blurry phone text try
   **Depth of field → Off** and restart. This affects the entire scene.
+- **Upscaler** defaults to MetalFX. After [installing the optional FSR 4 hook](docs/macos.md#experimental-fsr-4),
+  select **F10 → Picture → Upscaler** and restart VODKA. Frame generation
+  stays on MetalFX. Use `./start-macos.sh --play --fsr4 off` for a one-time override.
 - **Per-launch controls**. `--fps` caps game frames before interpolation.
   `--render-mode` accepts `quality`, `ultra-quality` and `native`. At 1080p
   output, native requests a 1920×1080 input. `--output 720p` sets both
@@ -274,6 +277,7 @@ The value `crossarch` still forces the CrossArch preset. Remove
 | --- | --- |
 | Check runtime files without launching | `./start-macos.sh --play --check` |
 | Test CrossArch, DXR and GPU readback without launching | `./start-macos.sh --play --probe` |
+| Play at 1080p with VSync and selective prewarming | `./start-macos.sh --play --selective` |
 | Play at 1080p without VSync | `./start-macos.sh --play --no-vsync` |
 | Play at 4K with VSync and selective prewarming | `./start-macos.sh --play --4k` |
 

@@ -47,8 +47,16 @@ is rebuilt. Keep the existing cache.
 The shader scan and pipeline preload are separate. Once the game window
 appears, watch the pipeline counter. A loading screen reporting 30 FPS
 can still be drawing just one image per frame. For a one-off launch with
-selective prewarming, use the [1080p command](../README.md#shader-prewarming).
+selective prewarming, use `./start-macos.sh --play --selective`.
 It keeps the same save and graphics settings. First-use stalls may increase.
+
+To distinguish a warm shader cache from reusable pipeline binaries, look
+for `startup cache reuse` in the play log. For example, one full 1080p
+launch on an M5 Pro with CrossArch and D3DMetal 4.0b4 reported 25,937
+shader hits, zero shader misses and 102,235 pipelines with no blob from
+the host. VODKA could reuse shader translations but had to request the
+pipeline objects again. Metal may still cache work internally. Selective
+loading limits the startup list without deleting the cache or draw history.
 
 - During play, the launcher prevents idle display and system sleep until
   Wine exits. Manual lock and sleep still work. Set `VODKA_KEEP_AWAKE=0`
@@ -64,17 +72,35 @@ It keeps the same save and graphics settings. First-use stalls may increase.
 
 #### Experimental FSR 4
 
-`./start-macos.sh --play --fsr4 full-rg --fsr4-src /path/to/fsr4-native-macos`
-uses a local [FSR 4 checkout](https://github.com/pikandchute/fsr4-native-macos).
-Select a trusted checkout. This runs its build script and loads native code
-from the result. The launcher stages a private copy of D3DMetal and leaves
-the installed runtime in place. The first build can take time. The available
-modes are `full`, `lossy`, `full-rg`, `lite` and `lite-rg`. The two Lite modes
-require separately imported model weights.
+MetalFX is the default Mac upscaler. To add FSR 4 to the in-game menu,
+choose a trusted [FSR 4 checkout](https://github.com/pikandchute/fsr4-native-macos).
+The install command runs its native build script. The local test used
+revision `2f65640`.
 
-This path is experimental. Rendering errors and hangs have been reported.
-Use `--fsr4 off` to return to MetalFX. The standard `--probe` checks the base
-runtime only and does not exercise the FSR 4 model.
+```sh
+/usr/bin/python3 -B tools/macos/fsr4.py --install --source /path/to/fsr4-native-macos
+./start-macos.sh --play
+```
+
+Open **F10 → Picture → Upscaler**, press Enter, choose **MetalFX** or
+**FSR 4** with the arrows, then press Enter again. Restart VODKA to apply.
+FSR 4 uses the Full Reduced Grid profile. Frame generation remains MetalFX 2×.
+Both upscalers use the same NGX interface, so low-level logs can still mention
+DLSS. The menu saves `macos_upscaler = fsr4` or `default` in the title's
+`settings.ini`. It cannot select or execute source code. VODKA checks the
+installed hook digest and stages a private D3DMetal copy. A missing or changed
+install falls back to MetalFX at startup.
+
+For a single launch, `./start-macos.sh --play --fsr4 off` forces MetalFX.
+To try other profiles, use
+`./start-macos.sh --play --fsr4 full-rg --fsr4-src /path/to/fsr4-native-macos`.
+This also runs the checkout's builder on a cache miss. Modes are `full`,
+`lossy`, `full-rg`, `lite` and `lite-rg`. The Lite modes need separately
+imported weights. Explicit overrides lock the menu for that run.
+
+Rendering errors and hangs have been reported. Check the private play
+directory's `fsr4-hook.log` for actual replacement or fallback. The
+standard `--probe` only checks the base runtime.
 
 ### Switch Pro controller
 

@@ -56,7 +56,8 @@ def startup(lines):
         "macOS quick start: confirming Player A once": "Player A auto-confirmed",
         "render phases are built": "Render phases ready",
         streaming: "Streaming prewarm stopped",
-        "DLSS: first frame evaluated": "First upscaler evaluation",
+        **{f"{backend}: first frame evaluated": "First upscaler evaluation"
+           for backend in ("DLSS", "MetalFX", "FSR 4")},
         interpolation: "First successful interpolation",
     }
     origin = None
