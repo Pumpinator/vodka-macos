@@ -1025,6 +1025,72 @@ fn barrier_merge_enabled() -> bool {
     *ON.get_or_init(|| barrier_merge_setting(std::env::var("LARP_BARRIER_MERGE").ok().as_deref()))
 }
 
+/// Opt-in TBDR barrier pruning & stage narrowing (`LARP_BARRIER_PRUNE=1`, default off).
+pub(crate) fn barrier_prune_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(std::env::var("LARP_BARRIER_PRUNE").ok().as_deref().map(str::trim), Some("1" | "on" | "true"))
+    })
+}
+
+/// Only narrow the outgoing scope on a direct list. SyncBefore must
+/// cover the preceding SyncAfter even across lists. The entry layout alone
+/// cannot prove that. For COMMON use the existing layout table rather than
+/// guessing the order of DIRECT_QUEUE_* and COMPUTE_QUEUE_* layout IDs.
+///
+/// Leave arbitrary buffers at ALL: COMMON can include indirect, raytracing
+/// and postbuild accesses, and the legal stages depend on the list type.
+fn narrow_texture_after(t: &mut Texture) {
+    if t.sync[1] != SYNC_ALL || t.ordering_boundary() || t.sync[0] == SYNC_NONE {
+        return;
+    }
+    let (scope, allowed) = resting_scope(t.layout[1], true);
+    if scope != SYNC_ALL && (t.access[1] == ACCESS_COMMON || access_covers(allowed, t.access[1])) {
+        t.sync[1] = scope;
+    } else if matches!(t.layout[1], LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ | 25) {
+        // side() gives the layer's own copies access alongside the title's SRV.
+        // A generic COMMON may also allow depth reads or resolves.
+        t.sync[1] = match t.access[1] {
+            ACCESS_COPY_SOURCE => SYNC_COPY,
+            ACCESS_SHADER_RESOURCE => SYNC_ALL_SHADING,
+            access if access == (ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE) => SYNC_ALL_SHADING | SYNC_COPY,
+            _ => SYNC_ALL,
+        };
+    }
+}
+
+/// Join a pair only when the intermediate scope and access agree exactly.
+/// A standalone read-to-read barrier can still establish execution order,
+/// especially across stages. Never prune such globals or texture barriers
+/// in isolation. A repeated identical read immediately after its transition
+/// needs no second barrier. HostList has already recorded both statements.
+fn fuse_transition(a: &Texture, b: &Texture) -> Option<Texture> {
+    if a.resource != b.resource || a.sub != b.sub || a.ordering_boundary() || b.ordering_boundary()
+        || a.layout[1] != b.layout[0] || a.access[1] != b.access[0] || a.sync[1] != b.sync[0]
+        || a.sync.contains(&SYNC_NONE) || b.sync.contains(&SYNC_NONE)
+        || a.layout[0] == a.layout[1] || a.layout[0] == b.layout[1]
+        || [a.layout[0], a.layout[1], b.layout[1]].into_iter().any(|l| !matches!(l, 0..=11 | 18..=29))
+        || [a.access[0], a.access[1], b.access[1]].into_iter().any(|x| x & !ACCESS_IMAGE != 0)
+        || [a.sync[0], a.sync[1], b.sync[1]].into_iter().any(|s| s & !(SYNC_IMAGE | SYNC_CLEAR_UAV) != 0)
+    {
+        return None;
+    }
+    if b.layout[0] == b.layout[1] {
+        const READS: u32 = ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE | ACCESS_DEPTH_STENCIL_READ | ACCESS_RESOLVE_SOURCE;
+        if b.sync[0] != b.sync[1] || b.access[0] != b.access[1]
+            || b.access[1] == ACCESS_COMMON || b.access[1] & !READS != 0
+        {
+            return None;
+        }
+    }
+    Some(Texture {
+        layout: [a.layout[0], b.layout[1]],
+        access: [a.access[0], b.access[1]],
+        sync: [a.sync[0], b.sync[1]],
+        ..*a
+    })
+}
+
 /// Deduplicates, same-sync merges, and subsumption-prunes `Global` barriers
 /// in place within a single call (see [`dedup_globals_with`]), collapses the
 /// slice to `[FULL]` when `FULL` is already present.
@@ -1235,6 +1301,10 @@ impl Read {
             for texture in &mut self.textures {
                 *texture = sanitize_compute_texture(texture);
             }
+        } else if barrier_prune_enabled() {
+            for texture in &mut self.textures {
+                narrow_texture_after(texture);
+            }
         }
     }
 
@@ -1437,6 +1507,10 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
 }
 
 fn record_buffers(list: &HostList, barriers: &[Buffer]) {
+    record_buffer_group(&list.list7, barriers);
+}
+
+fn record_buffer_group(list: &ID3D12GraphicsCommandList7, barriers: &[Buffer]) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_BUFFER,
         NumBarriers: barriers.len() as u32,
@@ -1444,7 +1518,7 @@ fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     };
     // SAFETY: Buffer matches D3D12_BUFFER_BARRIER. Callers hold the
     // resources and the slice through this call on an open list.
-    unsafe { list.list7.Barrier(&[group]) };
+    unsafe { list.Barrier(&[group]) };
 }
 
 fn card_copy_barriers_before(
@@ -1594,6 +1668,42 @@ fn copy_scope(
         Some(dst) => ([read, barrier(dst, ACCESS_COPY_DEST)], 2),
         None => ([read, read], 1),
     })
+}
+
+/// The tail reads shadow buffers that may have been written by either UAV
+/// stores or copies. A resource-scoped legacy UAV wait does not establish
+/// COPY_SOURCE visibility. Reuse the enhanced ALL -> COPY bracket and keep
+/// one entry per underlying buffer, including shared/aliased shadow ranges.
+pub(crate) fn before_readbacks<'a>(
+    list: &ID3D12GraphicsCommandList,
+    sources: impl Iterator<Item = &'a ID3D12Resource>,
+) -> bool {
+    if !barrier_prune_enabled() {
+        return false;
+    }
+    let Ok(list7) = list.cast::<ID3D12GraphicsCommandList7>() else { return false };
+    let Some(barriers) = readback_scopes(sources.map(Interface::as_raw)) else { return false };
+    record_buffer_group(&list7, &barriers);
+    true
+}
+
+fn readback_scopes(
+    sources: impl Iterator<Item = *mut core::ffi::c_void>,
+) -> Option<smallvec::SmallVec<[Buffer; 8]>> {
+    let mut scopes = smallvec::SmallVec::<[Buffer; 8]>::new();
+    for src in sources {
+        if scopes.iter().any(|b| b.resource == src) {
+            continue;
+        }
+        // Bound both deduplication work and stack storage. Larger groups use
+        // the original wait, with no partial group emitted.
+        if scopes.len() == 8 {
+            return None;
+        }
+        let (pair, _) = copy_scope(Wait::CopyBefore, src, None)?;
+        scopes.push(pair[0]);
+    }
+    (!scopes.is_empty()).then_some(scopes)
 }
 
 pub(crate) fn wait_for_copy(list: &HostList, phase: Wait, src: &ID3D12Resource, dst: Option<&ID3D12Resource>) {
@@ -1950,7 +2060,27 @@ impl Batch {
     /// A failed merge leaves both sides intact. The caller must record and
     /// clear this batch before accepting the new one.
     pub(crate) fn try_merge(&mut self, globals: &[Global], textures: &[Texture]) -> bool {
+        if barrier_prune_enabled() && globals.is_empty() && self.try_fuse_tail(textures) {
+            return true;
+        }
         self.try_merge_with(globals, textures, mixed_barriers_enabled())
+    }
+
+    /// Limit fusion to two adjacent entries without a global group. Require a
+    /// single incoming entry and reject overlapping siblings in the old batch.
+    /// On any ambiguity keep the original ordered two-call fallback.
+    fn try_fuse_tail(&mut self, textures: &[Texture]) -> bool {
+        let [next] = textures else { return false };
+        if !self.globals.is_empty() || ordering_boundary(&[], &self.textures) {
+            return false;
+        }
+        let Some((last, prior)) = self.textures.split_last_mut() else { return false };
+        let Some(fused) = fuse_transition(last, next) else { return false };
+        if prior.iter().any(|t| t.resource == next.resource && subresources_overlap(t.sub, next.sub)) {
+            return false;
+        }
+        *last = fused;
+        true
     }
 
     fn try_merge_with(&mut self, globals: &[Global], textures: &[Texture], mixed: bool) -> bool {
@@ -2691,6 +2821,99 @@ mod tests {
             sub: [mip, 1, slice, 1, 0, 1],
             flags: 0,
         }
+    }
+
+    #[test]
+    fn prune_only_narrows_known_outgoing_texture_scopes() {
+        for (layout, expected) in [
+            (25, SYNC_ALL), (26, SYNC_ALL_SHADING | SYNC_CLEAR_UAV), (27, SYNC_ALL_SHADING),
+            (28, SYNC_COPY), (29, SYNC_COPY), (LAYOUT_RENDER_TARGET, SYNC_RENDER_TARGET),
+            (LAYOUT_COMMON, SYNC_ALL), (99, SYNC_ALL),
+        ] {
+            let mut t = Texture {
+                sync: [SYNC_ALL; 2],
+                access: [ACCESS_COMMON; 2],
+                layout: [LAYOUT_COMMON, layout],
+                ..transition(0, 0)
+            };
+            narrow_texture_after(&mut t);
+            assert_eq!(t.sync, [SYNC_ALL, expected], "layout {layout}");
+        }
+        let mut srv = Texture {
+            sync: [SYNC_ALL; 2],
+            layout: [LAYOUT_RENDER_TARGET, LAYOUT_GENERIC_READ],
+            access: [ACCESS_RENDER_TARGET, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE],
+            ..transition(0, 0)
+        };
+        for mut keep in [
+            Texture { sync: [SYNC_SPLIT, SYNC_ALL], ..srv },
+            Texture { flags: BARRIER_FLAG_DISCARD, ..srv },
+            Texture { access: [ACCESS_RENDER_TARGET, ACCESS_NO_ACCESS], ..srv },
+            Texture { access: [ACCESS_RENDER_TARGET, 0x4000], ..srv },
+            Texture { sync: [SYNC_ALL, SYNC_COPY], ..srv },
+        ] {
+            let before = keep.sync;
+            narrow_texture_after(&mut keep);
+            assert_eq!(keep.sync, before);
+        }
+        narrow_texture_after(&mut srv);
+        assert_eq!(srv.sync, [SYNC_ALL, SYNC_ALL_SHADING | SYNC_COPY]);
+    }
+
+    #[test]
+    fn prune_fuses_only_adjacent_exact_handoffs() {
+        let a = transition(0, 0);
+        let b = Texture {
+            layout: [21, LAYOUT_COPY_SOURCE],
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
+            access: [ACCESS_SHADER_RESOURCE, ACCESS_COPY_SOURCE],
+            ..a
+        };
+        let mut pending = Batch::new(&[], &[a]);
+        assert!(pending.try_fuse_tail(&[b]));
+        let [out] = pending.textures.as_slice() else { panic!("expected one transition") };
+        assert_eq!(out.layout, [20, LAYOUT_COPY_SOURCE]);
+        assert_eq!(out.sync, [SYNC_COMPUTE_SHADING, SYNC_COPY]);
+        assert_eq!(out.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COPY_SOURCE]);
+        let same_read = Texture {
+            layout: [21; 2],
+            sync: [SYNC_COMPUTE_SHADING; 2],
+            access: [ACCESS_SHADER_RESOURCE; 2],
+            ..a
+        };
+        assert!(Batch::new(&[], &[a]).try_fuse_tail(&[same_read]));
+        for next in [
+            Texture { sync: [SYNC_COMPUTE_SHADING, SYNC_PIXEL_SHADING], ..same_read },
+            Texture { flags: BARRIER_FLAG_DISCARD, ..b },
+            Texture { sync: [SYNC_ALL, SYNC_COPY], ..b },
+            Texture { sync: [SYNC_COMPUTE_SHADING, SYNC_SPLIT], ..b },
+            Texture { access: [ACCESS_COMMON, ACCESS_COPY_SOURCE], ..b },
+            Texture { sub: WHOLE, ..b },
+            Texture { layout: [21, LAYOUT_UNDEFINED], ..b },
+            Texture { layout: [21, 20], ..b },
+        ] {
+            let mut unchanged = Batch::new(&[], &[a]);
+            assert!(!unchanged.try_fuse_tail(&[next]));
+            assert_eq!(unchanged.textures[0].layout, a.layout);
+        }
+        assert!(!Batch::new(&[], &[a]).try_fuse_tail(&[b, b]));
+        assert!(!Batch::new(&[], &[Texture { sub: WHOLE, ..a }, a]).try_fuse_tail(&[b]));
+        assert!(!Batch::new(&[FULL], &[a]).try_fuse_tail(&[b]));
+    }
+
+    #[test]
+    fn prune_readback_scopes_deduplicate_whole_shadow_buffers_and_bound_work() {
+        let ptr = |i: usize| i as *mut core::ffi::c_void;
+        let scoped = readback_scopes([ptr(1), ptr(2), ptr(1)].into_iter()).unwrap();
+        assert_eq!(scoped.len(), 2);
+        for (i, b) in scoped.iter().enumerate() {
+            assert_eq!(b.resource, ptr(i + 1));
+            assert_eq!(b.sync, [SYNC_ALL, SYNC_COPY]);
+            assert_eq!(b.access, [ACCESS_COMMON, ACCESS_COPY_SOURCE]);
+            assert_eq!((b.offset, b.size), (0, u64::MAX));
+        }
+        assert!(readback_scopes((1..=9).map(ptr)).is_none());
+        assert!(readback_scopes(std::iter::empty()).is_none());
     }
 
     fn folded(batches: &[Batch], enabled: bool) -> Vec<Batch> {
