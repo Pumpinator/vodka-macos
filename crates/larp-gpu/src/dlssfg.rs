@@ -1814,10 +1814,17 @@ impl Presenting {
         let key = (size[0], size[1], format.0);
         let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
         let hdr = crate::hdr::hdr_active();
-        let compatible = can_composite(format, count, over.len(), hdr);
+        // The SDR composite is already enabled on Mac. Keep HDR on the
+        // separate conversion path until explicitly enabled on a PQ display.
+        static HDR_COMPOSITE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let compatible = can_composite(format, count, over.len(), hdr)
+            && (!hdr || (on_macos() && *HDR_COMPOSITE.get_or_init(|| {
+                std::env::var("LARP_MACOS_HDR_COMPOSITE").as_deref() == Ok("1")
+            })));
         let sample_format = if compatible { hud_sample_format(size, &over_descs[0], over[0].1, hdr) } else { None };
         if let Some(p) = self.pictures.as_ref().filter(|p| {
             p.made_for == key && p.generated.len() == count && p.over_for == over_for && p.alternate.is_some() == motion
+                && (compatible || p.composite.is_none())
                 && if p.sampled_hud.is_some() {
                     sample_format == Some(p.over[0].1)
                 } else {

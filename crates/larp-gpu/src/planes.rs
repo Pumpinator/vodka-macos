@@ -70,7 +70,7 @@ float4 sdr_ui_to_pq(float4 col) {
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
-    if ((flags & 2u) != 0u) {
+    [branch] if ((flags & 2u) != 0u) {
         col = sdr_ui_to_pq(col);
     }
     return col;
@@ -79,8 +79,13 @@ Texture2D<float4> scene : register(t1);
 float4 composite(Corner c) : SV_Target {
     int3 at = int3(int2(c.at.xy), 0);
     // flags & 4: HUD was pre-sampled to exact output resolution (and PQ-converted in HDR10).
-    float4 hud = ((flags & 4u) != 0u) ? plane.Load(at) : plane.Sample(stretch, c.uv);
-    if ((flags & 2u) != 0u) {
+    float4 hud;
+    [branch] if ((flags & 4u) != 0u) {
+        hud = plane.Load(at);
+    } else {
+        hud = plane.SampleLevel(stretch, c.uv, 0);
+    }
+    [branch] if ((flags & 2u) != 0u) {
         hud = sdr_ui_to_pq(hud);
     }
     float4 background = scene.Load(at);

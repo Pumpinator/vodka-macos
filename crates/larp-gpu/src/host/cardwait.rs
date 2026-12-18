@@ -146,12 +146,47 @@ fn wait_slice(
     Ok((state, signalled))
 }
 
-fn slice_ms(mode: Mode, mac_watchdog: bool, elapsed: Duration) -> u32 {
+// The probe is useful when D3DMetal finishes before Wine delivers the event.
+// Keep spin-yield separate so a CPU-bound game can avoid the extra 150 us.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FastWait {
+    Off,
+    Probe,
+    Spin,
+}
+
+fn fast_wait(mac_watchdog: bool) -> FastWait {
+    static FAST: OnceLock<FastWait> = OnceLock::new();
+    if !mac_watchdog {
+        return FastWait::Off;
+    }
+    *FAST.get_or_init(|| {
+        let mode = match std::env::var("LARP_MACOS_FAST_WAIT").as_deref().map(str::trim) {
+            Ok("1") => FastWait::Probe,
+            Ok("spin") => FastWait::Spin,
+            _ => FastWait::Off,
+        };
+        tracing::info!(?mode, "macOS GPU fence wake probe");
+        mode
+    })
+}
+
+fn slice_ms(mode: Mode, mac_watchdog: bool, elapsed: Duration, fast: FastWait) -> u32 {
     if mode != Mode::Watchdog {
         return INFINITE;
     }
     if !mac_watchdog {
         return 1000;
+    }
+    // From vodka-macos-expanded 4b023a8c. Recover a missed wake promptly
+    // near a frame boundary, but back off while the GPU is genuinely busy.
+    if fast != FastWait::Off {
+        return match elapsed.as_millis() {
+            0..64 => 1,
+            64..256 => 2,
+            256..1000 => 16,
+            _ => 250,
+        };
     }
     // Sleep in the kernel, waking immediately on a normal event. Check a
     // missing wake within a frame, backing off for a genuinely busy queue.
@@ -182,7 +217,8 @@ pub(super) fn wait(event: HANDLE, what: &str, target: Target<'_>, on_slow: impl 
         // SAFETY: the caller retains this fence until we return.
         progress(unsafe { fence.GetCompletedValue() }, value)
     };
-    if mac_watchdog {
+    let fast = fast_wait(mac_watchdog);
+    if fast != FastWait::Off {
         // Check once before entering the kernel wait, then spin-yield briefly
         // (~150 us) so fences that are already done or finish right away avoid
         // a 1-1.5 ms Wine WaitForSingleObject timer slack when D3DMetal drops
@@ -196,14 +232,14 @@ pub(super) fn wait(event: HANDLE, what: &str, target: Target<'_>, on_slow: impl 
                 }
                 Progress::Pending => {}
             }
-            if start.elapsed() >= SPIN_BUDGET {
+            if fast != FastWait::Spin || start.elapsed() >= SPIN_BUDGET {
                 break;
             }
             std::thread::yield_now();
         }
     }
     loop {
-        let slice = slice_ms(mode, mac_watchdog, elapsed);
+        let slice = slice_ms(mode, mac_watchdog, elapsed, fast);
         let (state, signalled) = wait_slice(event, slice, mac_watchdog, probe)
             .unwrap_or_else(|code| {
                 super::fail(format_args!("card wait for {what} failed ({code:#x})"))
@@ -306,7 +342,7 @@ pub(super) fn wait(event: HANDLE, what: &str, target: Target<'_>, on_slow: impl 
 #[cfg(test)]
 mod tests {
     use super::{
-        Duration, INFINITE, Mode, Progress, progress, relay_progress, slice_ms, wait_slice,
+        Duration, FastWait, INFINITE, Mode, Progress, progress, relay_progress, slice_ms, wait_slice,
     };
 
     #[test]
@@ -358,12 +394,17 @@ mod tests {
 
     #[test]
     fn missed_mac_event_is_rechecked_with_backoff() {
-        let slice = |ms| slice_ms(Mode::Watchdog, true, Duration::from_millis(ms));
+        let slice = |ms| slice_ms(Mode::Watchdog, true, Duration::from_millis(ms), FastWait::Off);
         assert_eq!(slice(0), 4);
         assert_eq!(slice(32), 16);
         assert_eq!(slice(128), 64);
         assert_eq!(slice(1000), 250);
-        assert_eq!(slice_ms(Mode::Watchdog, false, Duration::ZERO), 1000);
-        assert_eq!(slice_ms(Mode::Report, false, Duration::ZERO), INFINITE);
+        assert_eq!(slice_ms(Mode::Watchdog, false, Duration::ZERO, FastWait::Probe), 1000);
+        assert_eq!(slice_ms(Mode::Report, false, Duration::ZERO, FastWait::Off), INFINITE);
+        for fast in [FastWait::Probe, FastWait::Spin] {
+            let slice = |ms| slice_ms(Mode::Watchdog, true, Duration::from_millis(ms), fast);
+            assert_eq!([0, 63, 64, 255, 256, 999, 1000].map(slice), [1, 1, 2, 2, 16, 16, 250]);
+            assert_eq!(slice_ms(Mode::Off, true, Duration::ZERO, fast), INFINITE);
+        }
     }
 }

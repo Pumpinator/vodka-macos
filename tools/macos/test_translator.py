@@ -121,10 +121,15 @@ class Comparison(unittest.TestCase):
                 patch.object(t, "validate", return_value="4.0b4"), \
                 patch.object(t, "probe", return_value="passed") as probe, \
                 patch.object(t.subprocess, "run") as run:
-            audio = dict(LARP_AUDIO_TIMING="1", LARP_MACOS_STEREO="1", LARP_PIPELINE_WORKERS="6")
-            with patch.dict(os.environ, audio):
+            overrides = dict(
+                LARP_AUDIO_TIMING="1", LARP_MACOS_STEREO="1", LARP_PIPELINE_WORKERS="6",
+                LARP_MACOS_FAST_WAIT="spin", LARP_MACOS_STREAMING="1", LARP_BARRIER_PRUNE="1",
+                LARP_MACOS_COMPOSITE="compact", LARP_MACOS_HDR_COMPOSITE="1", LARP_HDR="1",
+                LARP_ANISOTROPY="16", LARP_PHOTO_DIR="/Volumes/Example/My Photos", LARP_RAIN_FIX="1",
+            )
+            with patch.dict(os.environ, overrides):
                 t.main(["rosetta", "--thread-qos", "--run", "test"])
-            for key in audio:
+            for key in overrides:
                 self.assertNotIn(key, run.call_args.kwargs["env"])
             self.assertEqual(run.call_args.kwargs["env"]["WINE_THREAD_QOS"], "1")
             with self.assertRaisesRegex(ValueError, "settings changed"):
@@ -198,7 +203,7 @@ class Comparison(unittest.TestCase):
             builder.touch()
             controls = dict(VODKA_FSR4="full-rg", VODKA_FSR4_SRC=str((self.root/"source").resolve()),
                             LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
-                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0", **audio)
+                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0", **overrides)
             probed.clear()
             with patch.dict(os.environ, controls):
                 t.main(args)
