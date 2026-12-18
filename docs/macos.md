@@ -229,15 +229,15 @@ state. In the title, Series S at 1120×624 to 1080p with Metal 3 and
 hardware RT then generated a frame for each real frame without MVFG for
 over six minutes. One earlier run stopped with a relay card wait after
 about 100 s, in a submission of the title's own compute lists. On the
-same M4 Pro, that queue 0 wait also stopped runs with MVFG, with
-`D3DM_ENABLE_METALFX=0` and with D3DMetal 4.0b4, every time with full
-hardware RT, so it does not come from this variable. With
-`LARP_RT_MISS=faulting`, a 24-minute Series S run with this variable
-generated a MetalFX frame for each real frame without a GPU error or an
-MVFG fallback. That run upscaled with FSR 4. The earlier sessions ran at
-about 6 FPS with either generator, so they say nothing about speed. The
-variable stays off by default until other Macs confirm it. The title
-with 4.0b4 and this variable is untested.
+same M4 Pro, queue 0 waits also stopped runs with MVFG, with
+`D3DM_ENABLE_METALFX=0` and with D3DMetal 4.0b4, so this variable is not
+their only cause. Whether it contributes is unknown. A 24-minute Series S
+run with this variable, FSR 4 upscaling and `LARP_RT_MISS=faulting` had no
+GPU error or MVFG fallback. A later run with MetalFX upscaling stopped
+after 15 minutes while loading a save, with copy and tile fences pending
+and no Metal error. The earlier sessions ran at about 6 FPS with either
+generator, so they say nothing about speed. The variable stays off by
+default. The title with 4.0b4 and this variable is untested.
 The isolated check below compares both maps and times 40 evaluations.
 MetalFX took about 3 ms per evaluation there.
 
