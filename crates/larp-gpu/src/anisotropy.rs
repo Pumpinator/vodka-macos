@@ -61,7 +61,9 @@ enum Verdict {
 fn apply(mut desc: D3D12_SAMPLER_DESC, target: u32) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0 as u32;
     let reduction = (filter >> 7) & 3;
-    let verdict = if reduction == 1 || desc.ComparisonFunc != D3D12_COMPARISON_FUNC_NEVER {
+    // The filter selects comparison sampling. Plain console samplers can
+    // carry ALWAYS as well as NEVER in the otherwise unused function field.
+    let verdict = if reduction == 1 {
         Verdict::Comparison
     } else if reduction != 0 {
         Verdict::Reduction
@@ -78,7 +80,7 @@ fn apply(mut desc: D3D12_SAMPLER_DESC, target: u32) -> (D3D12_SAMPLER_DESC, Verd
         || filter == D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT.0 as u32
     {
         desc.Filter = D3D12_FILTER_ANISOTROPIC;
-        desc.MaxAnisotropy = desc.MaxAnisotropy.max(target);
+        desc.MaxAnisotropy = target;
         Verdict::UpgradedFromLinear
     } else {
         Verdict::OtherFilter
@@ -205,6 +207,17 @@ mod tests {
         let (out, v) = apply(base_sampler(D3D12_FILTER_ANISOTROPIC, 16), 16);
         assert_eq!(v, Verdict::AlreadyAtTarget);
         assert_eq!(out.MaxAnisotropy, 16);
+    }
+
+    #[test]
+    fn plain_always_ignores_the_unused_anisotropy_field() {
+        let mut plain = base_sampler(D3D12_FILTER_MIN_MAG_MIP_LINEAR, u32::MAX);
+        plain.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        let (out, verdict) = apply(plain, 8);
+        assert_eq!(verdict, Verdict::UpgradedFromLinear);
+        assert_eq!(out.MaxAnisotropy, 8);
+        assert_eq!(out.Filter, D3D12_FILTER_ANISOTROPIC);
+        assert_eq!(out.ComparisonFunc, plain.ComparisonFunc);
     }
 
     #[test]
