@@ -18,8 +18,9 @@ offers to install it if needed.
 
 1. Install [Homebrew](https://brew.sh/) and the [Apple Command Line Tools](https://developer.apple.com/xcode/resources/)
    (`xcode-select --install` in Terminal).
-2. [Download VODKA](https://github.com/mathiash98/vodka-macos/archive/refs/heads/main.zip)
-   and unzip it, or clone the repository.
+2. [Download the VODKA CrossArch setup ZIP](https://github.com/mathiash98/vodka-macos/archive/refs/heads/crossarch-quick-start.zip)
+   and unzip it. Use this ZIP for the preview. The current main branch still
+   checks for x64 Wine during first setup.
 3. [Download MetalSharp-Wine-15.0-arm64.zip](https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip)
    from the [v15.0 release](https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v15.0).
    Unzip it and drag the whole **MetalSharp-Wine.app** next to **Start VODKA.command**.
@@ -35,7 +36,7 @@ If you see a CrossOver picker, check the app location and macOS version.
 See [CrossArch options](#crossarch-on-apple-silicon) for custom locations.
 
 **Updating or moving the game** — Run `./start-macos.sh --setup-crossarch`
-to rebuild after pulling changes. Add `--choose` to pick a different game
+to rebuild after updating the source. Add `--choose` to pick a different game
 or `--manual` to enter its path in Terminal. Then launch normally. Keep
 your shader cache.
 
@@ -61,8 +62,8 @@ for CrossArch or `--manual` for Rosetta and drag the folder into Terminal.
 ### Terminal and changing paths
 
 ```sh
-git clone https://github.com/mathiash98/vodka-macos.git
-cd vodka-macos
+# Open Terminal in the extracted VODKA folder.
+./start-macos.sh --play --check
 ./start-macos.sh
 ```
 
@@ -273,7 +274,7 @@ beside the launcher, then `target/macos/MetalSharp-Wine.app`. Existing
 installations can stay where they are. To use another folder, run
 `VODKA_ARM_WINE="/path/to/MetalSharp-Wine.app" ./start-macos.sh --play`.
 
-On main or in a source ZIP, the launcher builds with the bundled GPTK if the
+In the preview ZIP, the launcher builds with the bundled GPTK if the
 binary or saved configuration is missing. It checks CrossArch and GPU readback
 before starting Series S at 720p upscaled to 1080p with VSync, hardware DXR,
 MetalFX 2×, full prewarming and your regular story save.
