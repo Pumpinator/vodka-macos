@@ -70,6 +70,35 @@ loading limits the startup list without deleting the cache or draw history.
   pages resident longer and can increase memory pressure. Omit the variable
   to return to normal page disposal.
 
+#### Photo Mode and graphics options
+
+Photo Mode saves PNGs in `Pictures/VODKA`. Set `LARP_PHOTO_DIR` to an
+absolute folder to choose another destination. If that folder is unavailable,
+the game tries Pictures and then the data directory's screenshots folder.
+The Metal renderer also has fixes for airborne rain particles and small
+blue flashes on skin. These apply only to the affected shaders. Allow time
+for shader translation and pipeline preparation after updating. Keep the
+existing cache and draw history.
+
+Set these options before launch. Omit them to use the usual settings.
+For example, from a configured main checkout or ZIP, run
+`LARP_ANISOTROPY=16 LARP_PHOTO_DIR="$HOME/Pictures/Game" ./start-macos.sh --play`.
+In a built development branch, use
+`./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --prewarm`
+with the same environment variables.
+
+| Option | Effect |
+| --- | --- |
+| `LARP_ANISOTROPY=2` through `16` | Raise anisotropic filtering on eligible dynamic samplers. Higher values can increase GPU load. |
+| `LARP_MACOS_STREAMING=1` | Prepare batches of four or more pending textures on the existing workers and prefer recently freed blocks of the same committed size. |
+| `LARP_MACOS_FAST_WAIT=1` | Check GPU fence completion before sleeping and recheck missed wakes sooner. The alternative `spin` also yields and polls for up to 150 µs and can cost CPU time. |
+| `LARP_BARRIER_PRUNE=1` | Experiment with narrower outgoing graphics barriers, adjacent transition fusion and buffer-specific readback waits. Leave off if you see corruption or GPU faults. |
+| `LARP_MACOS_HDR_COMPOSITE=1` | Allow a combined HUD and scene draw on an active HDR10 output with 2× frame generation. Use `LARP_HDR=1` to request HDR. At 720p and 1080p the default compact mode can convert a compatible HUD once for both frames. |
+
+Change one performance option at a time when comparing runs. The switches
+are forwarded for explicit play and its prewarm. Isolated translator probes
+and paired comparison runs ignore them.
+
 #### Experimental FSR 4
 
 MetalFX is the default Mac upscaler. To add FSR 4 to the in-game menu,
