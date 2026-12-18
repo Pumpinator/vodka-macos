@@ -171,6 +171,26 @@ static IN_HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Objects that took no private data, so are not counted (said once).
 static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 
+/// Avoid the CrossArch `0x60` read during world loading. On both Metal 3
+/// and Metal 4, D3DMetal can destroy an UnknownWrapper on a native GPU
+/// completion thread. `WineIUnknown::Release` calls `DispatchCallback` there,
+/// but Wine never initialized that thread. The thread environment pointer
+/// in x18 is null, so `ntdll!#arm64x_check_call` faults reading `[x18 + 0x60]`.
+///
+/// Check before reserving a heap slot. Skipping SetPrivateDataInterface
+/// after placement would lose the release callback that returns the slot
+/// or keeps its backing heap alive. Use committed resources instead.
+pub(crate) fn private_interfaces() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        if larp_core::host::on_crossarch() {
+            tracing::info!("CrossArch: committed GPU resources without private COM callbacks or per-pool tags");
+            return false;
+        }
+        true
+    })
+}
+
 fn add(pool: Pool, place: Place, bytes: u64) {
     BYTES[pool as usize][place as usize].fetch_add(bytes, Ordering::Relaxed);
 }
@@ -182,6 +202,9 @@ fn sub(pool: usize, place: usize, bytes: u64) {
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
 /// into `pool` until the host destroys it.
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
+    if !private_interfaces() {
+        return;
+    }
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { resource.GetDesc() };
     let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
@@ -197,6 +220,9 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
 /// `heap`, made for `pool` and used whole by it, is counted into it until
 /// the host destroys it.
 pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
+    if !private_interfaces() {
+        return;
+    }
     // SAFETY: a plain query of a live heap.
     let desc = unsafe { heap.GetDesc() };
     tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);

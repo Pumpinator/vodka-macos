@@ -2655,7 +2655,9 @@ impl Store {
         if asked == 0 {
             return;
         }
-        let Some([heaps, taken]) = crate::texheap::bytes() else { return };
+        // Committed CrossArch textures have no reusable heap slack. They
+        // still need eviction under pressure, crediting pending releases.
+        let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };

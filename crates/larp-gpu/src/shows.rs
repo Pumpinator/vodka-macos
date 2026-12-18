@@ -26,7 +26,9 @@ pub(crate) use on::{WHAT, gone, heap, line, listed, stale_any};
 #[inline]
 pub(crate) fn wrote(at: D3D12_CPU_DESCRIPTOR_HANDLE, object: Option<&ID3D12Resource>, by: &'static str) {
     #[cfg(feature = "diagnostics")]
-    on::wrote(at.ptr, object, by);
+    if crate::hostmem::private_interfaces() {
+        on::wrote(at.ptr, object, by);
+    }
     #[cfg(not(feature = "diagnostics"))]
     let _ = (at, object, by);
 }

@@ -183,9 +183,14 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
 #[track_caller]
 pub(crate) fn texture(
     host: &crate::host::Host,
-    desc: *const D3D12_RESOURCE_DESC,
+    desc: &D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
 ) -> Option<(ID3D12Resource, u64)> {
+    if !crate::hostmem::private_interfaces() {
+        // The allocator shim attaches Piece as an IUnknown even for its
+        // dedicated heaps. Bypass it entirely, including compaction.
+        return committed(&host.device, desc, state);
+    }
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
@@ -229,6 +234,25 @@ pub(crate) fn texture(
     crate::made::at("texture placed in a heap", bytes);
     // SAFETY: a reference the call gave us.
     Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
+}
+
+fn committed(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    desc: &D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+) -> Option<(ID3D12Resource, u64)> {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT};
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    // SAFETY: a live device, a host texture description and a local out pointer.
+    let bytes = unsafe { device.GetResourceAllocationInfo(0, std::slice::from_ref(desc)) }.SizeInBytes;
+    if bytes == 0 || bytes == u64::MAX {
+        return None;
+    }
+    let mut texture = None;
+    // SAFETY: the same description and state as the normal placed texture.
+    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut texture) }.ok()?;
+    crate::made::at("committed streamed texture", bytes);
+    Some((texture?, bytes))
 }
 
 /// The bytes of the heaps on the card and, of them, those in pieces taken
@@ -362,6 +386,38 @@ pub(crate) fn block_usage() -> Option<[u64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires ARM64 Wine with CrossArch and a D3D12 device"]
+    fn crossarch_avoids_private_release_callbacks() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        assert!(larp_core::host::on_crossarch());
+        assert!(!crate::hostmem::private_interfaces());
+        assert!(!crate::cardmem::share_pool());
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: the default D3D12 adapter and a live output slot.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12");
+        let device = device.unwrap();
+        assert!(crate::heaps::buffer(
+            &device, crate::heaps::Kind::Card, crate::hostmem::Pool::Geometry, 65536,
+            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE,
+        ).is_none());
+        assert!(crate::ownedslab::owned_buffer(65536).is_none());
+        assert!(crate::ownedslab::shadow_buffer(65536, true).is_none());
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 64, Height: 64, DepthOrArraySize: 1, MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let (texture, bytes) = committed(&device, &desc, D3D12_RESOURCE_STATE_COPY_DEST).unwrap();
+        assert!(bytes >= 64 * 64 * 4);
+        // SAFETY: the resource stays alive through the query.
+        assert_eq!(unsafe { texture.GetDesc() }.Width, desc.Width);
+    }
 
     /// The cache's key holds every field of a description: two that differ
     /// in any one are two keys.

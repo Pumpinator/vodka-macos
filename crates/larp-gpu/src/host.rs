@@ -1081,6 +1081,9 @@ impl Gone {
 
     /// [`Gone::attach`] under `key`: an object has one `Gone` for each key.
     fn attach_as(object: &ID3D12Resource, key: &windows::core::GUID, what: &'static str, shape: String) {
+        if !crate::hostmem::private_interfaces() {
+            return;
+        }
         let gone = Box::into_raw(Box::new(Gone {
             methods: &GONE_METHODS,
             refs: AtomicU32::new(1),
@@ -1190,6 +1193,9 @@ const LET_GO_KEY: windows::core::GUID = windows::core::GUID::from_u128(0x5d1c_7a
 /// [`LET_GO_LOOKS`] times a frame (it walks the heap's slots).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn let_go_at_null(texture: &ID3D12Resource, slot: u32, handle: u64, showed: &str, others: impl FnOnce() -> (usize, Vec<u32>)) {
+    if !crate::hostmem::private_interfaces() {
+        return;
+    }
     /// The walks of the heap a frame, and the lines since the start.
     const LET_GO_LOOKS: u64 = 8;
     const LET_GO_SAID: u64 = 4000;

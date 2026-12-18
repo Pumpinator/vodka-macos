@@ -1206,6 +1206,9 @@ pub(crate) fn buffer(
     state: D3D12_RESOURCE_STATES,
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
+    if !crate::hostmem::private_interfaces() {
+        return None;
+    }
     let len = size.max(1).next_multiple_of(STEP);
     if len > MOST {
         return None;

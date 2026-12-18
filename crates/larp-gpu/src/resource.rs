@@ -2426,13 +2426,15 @@ fn host_texture(
             )
         });
     };
+    // SAFETY: the description has the host layout (checked size, same fields).
+    let plain = unsafe { std::ptr::from_ref(&d).cast::<D3D12_RESOURCE_DESC>().read() };
     // A texture the title placed ([`placed_host_texture`]): a piece of a
     // heap that stays (`crate::texheap`), not a committed texture of its
     // own, which the title's streaming would make by the thousand a second.
     let Some(title) = title else {
         let _zone = larp_tracy::zone!("host texture: placed in a heap");
         let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-        let (texture, bytes) = crate::texheap::texture(host, (&raw const d).cast(), state)?;
+        let (texture, bytes) = crate::texheap::texture(host, &plain, state)?;
         name(&texture, false);
         crate::host::note_texture(what, &texture);
         if let Some(out) = placed_bytes {
@@ -2442,9 +2444,6 @@ fn host_texture(
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
-    // SAFETY: the description has the host layout (checked size, same
-    // fields).
-    let plain = unsafe { std::ptr::from_ref(&d).cast::<D3D12_RESOURCE_DESC>().read() };
     let desc1 = D3D12_RESOURCE_DESC1 {
         Dimension: plain.Dimension,
         Alignment: plain.Alignment,
