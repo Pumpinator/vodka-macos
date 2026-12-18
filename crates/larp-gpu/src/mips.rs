@@ -1441,14 +1441,40 @@ pub fn landed(into: Destination, ok: bool) {
     confirm_allocations(pending);
 }
 
+// Small batches are common while moving through the world. On CrossArch,
+// making each texture inline can stall submission on a committed allocation.
+// Share the existing bounded workers between both kinds of drains.
+const MAC_BURST: usize = 4;
+
+pub(crate) fn prepare_upload_burst(uploads: &[crate::texevents::Upload], seen: &mut crate::host::FastSet<usize>) {
+    if uploads.len() < MAC_BURST || !crate::perf_flags::macos_streaming() {
+        return;
+    }
+    let pending = pending_uploads(uploads.iter().map(|u| &u.hosted), seen);
+    prepare_hosted(pending, MAC_BURST);
+}
+
+fn pending_uploads<'a>(
+    uploads: impl DoubleEndedIterator<Item = &'a Arc<Hosted>>,
+    seen: &mut crate::host::FastSet<usize>,
+) -> Vec<Arc<Hosted>> {
+    let pending = uploads.rev()
+        .filter(|h| h.made().is_none() && !h.unmade() && seen.insert(Arc::as_ptr(h) as usize))
+        .cloned()
+        .collect();
+    // The drain reuses this scratch set to decide which resources to submit.
+    seen.clear();
+    pending
+}
+
 /// Help the drain resolve large bursts without waiting for a single
 /// worker to create every texture. The drain visits ops front to back,
 /// so the helpers work from the back. Hosted::texture uses a OnceLock.
 /// The drain still resolves every reference and owns the command order.
 /// Adapted from larpcity/larp#5698, including VODKA's GPU detile ops.
 pub(crate) fn prepare_burst(ops: &[Op]) {
-    const MIN_BATCH: usize = 64;
-    if ops.len() < MIN_BATCH {
+    let min = if crate::perf_flags::macos_streaming() { MAC_BURST } else { 64 };
+    if ops.len() < min {
         return;
     }
     let mut seen = crate::host::FastSet::default();
@@ -1468,7 +1494,11 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
             Op::Shows { hosted, .. } => note(hosted),
         }
     }
-    if pending.len() < MIN_BATCH {
+    prepare_hosted(pending, min);
+}
+
+fn prepare_hosted(pending: Vec<Arc<Hosted>>, min: usize) {
+    if pending.len() < min {
         return;
     }
 
@@ -1493,6 +1523,19 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
 
 fn burst_workers(cpus: usize) -> usize {
     (cpus / 2).saturating_sub(1).min(3)
+}
+
+#[test]
+fn macos_streaming_prepares_distinct_pending_textures_in_reverse_order() {
+    let textures: Vec<_> = (0..5).map(Hosted::for_compaction_test).collect();
+    textures[2].failed_for_test();
+    let mut seen = crate::host::FastSet::default();
+    let pending = pending_uploads(textures.iter().chain([&textures[0]]), &mut seen);
+    assert_eq!(pending.len(), MAC_BURST);
+    for (h, index) in pending.iter().zip([0, 4, 3, 1]) {
+        assert!(Arc::ptr_eq(h, &textures[index]));
+    }
+    assert!(seen.is_empty());
 }
 
 #[test]

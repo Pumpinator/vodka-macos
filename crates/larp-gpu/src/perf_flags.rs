@@ -1,6 +1,6 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Optimizations using `env_bool` default to ON; set `<FLAG>=0` or `<FLAG>=off` to
+//! disable an optimization for A/B testing without rebuilding.
 
 use std::sync::OnceLock;
 
@@ -69,6 +69,18 @@ pub(crate) fn upload_arena_ahead() -> bool {
 pub(crate) fn upload_heap_retain() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
+}
+
+/// The macOS texture burst and warm block experiment is explicitly opt-in.
+pub(crate) fn macos_streaming() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::host::on_macos() && std::env::var("LARP_MACOS_STREAMING").as_deref() == Ok("1");
+        if on {
+            tracing::info!("macOS streaming: four-texture bursts and exact warm page reuse");
+        }
+        on
+    })
 }
 
 #[cfg(test)]

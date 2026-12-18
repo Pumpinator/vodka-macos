@@ -10497,6 +10497,9 @@ impl Host {
         // Each texture moves once to the copy state and once out of it.
         // A texture with no host copy has no work to record.
         let mut seen = FastSet::default();
+        // Only creation can run ahead. Heap views can name these textures
+        // without a per-flight record, so retain the full graphics_send wait.
+        crate::mips::prepare_upload_burst(&drained.uploads, &mut seen);
         let textures: Vec<_> = drained.uploads.iter()
             .map(|u| &*u.hosted)
             .filter(|h| seen.insert(std::ptr::from_ref(*h) as usize))

@@ -39,7 +39,9 @@
 //! - A chunk of over 61441 bytes gets a block of its own: 64 KiB pages, a
 //!   power of two of them, aligned to the block's size, from a buddy
 //!   allocator over the arena's pages ([`Buddy`]). Prefer the newest warm
-//!   block of that order, then the lowest free address that fits.
+//!   block of that order, then the lowest free address that fits. The
+//!   macOS streaming experiment prefers a recent exact committed size
+//!   within the same order to avoid changing a block's tail.
 //! - A smaller chunk gets 4 KiB slots in a small page (one 64 KiB page of 16
 //!   slots); a chunk of the CPU (a resource map's virtual chunk) and one of
 //!   the GPU (a physical chunk) never share a page. The first run of free
@@ -235,6 +237,7 @@ struct PendingBatch {
 #[derive(Default)]
 struct WarmPool {
     by_order: [VecDeque<WarmBlock>; MAX_ORDER + 1],
+    prefer_exact: bool,
     next_age: u64,
     bytes: u64,
 }
@@ -253,8 +256,20 @@ impl WarmPool {
         self.bytes += u64::from(committed) * PAGE as u64;
     }
 
-    fn pop_for(&mut self, order: usize) -> Option<WarmBlock> {
-        let block = self.by_order[order].pop_back()?;
+    fn pop_for(&mut self, order: usize, needed: u32) -> Option<WarmBlock> {
+        let queue = &mut self.by_order[order];
+        // A 3-page chunk and a 4-page chunk have the same buddy order.
+        // Alternating them on a single block churns VirtualAlloc/VirtualFree.
+        // Only look at the newest eight free blocks under the pager lock.
+        // Removing in place preserves the order used by global eviction.
+        let block = if self.prefer_exact && queue.back()?.committed != needed {
+            match queue.iter().rev().take(8).position(|b| b.committed == needed) {
+                Some(offset) => queue.remove(queue.len() - 1 - offset)?,
+                None => queue.pop_back()?,
+            }
+        } else {
+            queue.pop_back()?
+        };
         self.bytes -= u64::from(block.committed) * PAGE as u64;
         Some(block)
     }
@@ -576,11 +591,14 @@ pub fn open(base: usize, len: usize) {
         clear_arena();
         return;
     };
+    let prefer_exact = crate::perf_flags::macos_streaming();
     let lifecycle = ARENA_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
     close_current_arena_locked(&lifecycle);
     {
         let mut g = state();
-        *g = Some(State::new(base, pages));
+        let mut arena = State::new(base, pages);
+        arena.warm.prefer_exact = prefer_exact;
+        *g = Some(arena);
         ARENA.publish(base, len);
     }
     drop(lifecycle);
@@ -1080,7 +1098,7 @@ impl State {
     fn take_pages(&mut self, order: usize, needed: u32, attempt: &mut Attempt) -> Result<u32, TakeError> {
         // A matching block can be reused immediately even on a cap step-down.
         self.settle_for_take();
-        let hit = self.warm.pop_for(order);
+        let hit = self.warm.pop_for(order, needed);
         self.warm.evict_over(self.warm_cap, &mut self.pending_decommits);
         if let Some(WarmBlock { page, committed, .. }) = hit {
             add(WARM_HITS, 1);
@@ -2747,7 +2765,7 @@ mod tests {
         assert_eq!(pool.bytes, 4 * PAGE as u64);
 
         // LIFO within order 0 pops page 5 before page 1.
-        assert_eq!(pool.pop_for(0).map(|b| (b.page, b.committed)), Some((5, 1)));
+        assert_eq!(pool.pop_for(0, 1).map(|b| (b.page, b.committed)), Some((5, 1)));
         assert_eq!(pool.bytes, 3 * PAGE as u64);
 
         // New push at order 2 gets seq 3; global oldest is order 0 (page 1), then order 1 (page 2).
@@ -2765,6 +2783,39 @@ mod tests {
         pool.evict_over(0, &mut pending);
         assert_eq!(pool.bytes, 0);
         assert_eq!(pending.len(), 3);
+    }
+
+    #[test]
+    fn macos_streaming_reuses_exact_warm_pages_without_changing_eviction_order() {
+        let mut pool = WarmPool::default();
+        pool.push(0, 2, 3);
+        pool.push(4, 2, 4);
+        pool.push(8, 2, 3);
+        pool.push(12, 2, 4);
+        // Without the opt-in, the newest block wins even if its tail needs trimming.
+        assert_eq!(pool.pop_for(2, 3).unwrap().page, 12);
+        pool.push(12, 2, 4);
+        pool.prefer_exact = true;
+        assert_eq!(pool.pop_for(2, 3).unwrap().page, 8);
+        assert_eq!(pool.bytes, 11 * PAGE as u64);
+        let mut pending = Vec::new();
+        pool.evict_over(4 * PAGE as u64, &mut pending);
+        assert_eq!(pending.iter().map(|d| d.page).collect::<Vec<_>>(), [0, 4]);
+        assert_eq!(pool.pop_for(2, 3).unwrap().page, 12);
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn macos_streaming_bounds_warm_search_within_one_order() {
+        let mut pool = WarmPool { prefer_exact: true, ..Default::default() };
+        pool.push(0, 2, 3);
+        for i in 1..=8 {
+            pool.push(i * 4, 2, 4);
+        }
+        assert!(pool.pop_for(1, 2).is_none());
+        assert_eq!(pool.pop_for(2, 3).unwrap().page, 32);
+        assert_eq!(pool.pop_for(2, 3).unwrap().page, 0);
+        assert_eq!(pool.bytes, 28 * PAGE as u64);
     }
 
     #[test]
