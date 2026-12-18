@@ -12,7 +12,8 @@ if [ "$#" -eq 0 ] && [ -z "${LARP_MACOS_HOME:-}${LARP_DATA_DIR:-}${VODKA_GAME:-}
     preference="$root/.cache/default-runtime"
     if [ -f "$preference" ]; then
         if grep -qx crossarch "$preference"; then set -- --play; fi
-    elif [ -n "${VODKA_ARM_WINE:-}" ] || [ -x "$root/target/macos/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
+    elif [ -n "${VODKA_ARM_WINE:-}" ] || [ -x "$root/MetalSharp-Wine.app/Contents/MacOS/wine" ] ||
+         [ -x "$root/target/macos/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
         version="$(sw_vers -productVersion)"
         if [ "${version%%.*}" -ge 27 ]; then set -- --play; fi
     fi
@@ -56,7 +57,7 @@ if [ "${1:-}" = --play ]; then
         fi
         if [ ! -x target/x86_64-pc-windows-gnullvm/macdev/vodka.exe ] ||
            [ ! -f "${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/launcher.json" ]; then
-            ./start-macos.sh --setup
+            ./start-macos.sh --setup-crossarch
         fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then

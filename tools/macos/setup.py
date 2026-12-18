@@ -407,12 +407,16 @@ def main():
                        help="show the intro and choose the player manually")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="validate paths and dependencies only")
+    mode.add_argument("--setup-crossarch", action="store_true",
+                      help="save the game and build using ARM64 MetalSharp Wine and its bundled GPTK")
     mode.add_argument("--setup", action="store_true", help="save paths and build without launching")
     mode.add_argument("--prewarm", action="store_true", help="compile discoverable shaders, then launch with full pipeline preloading")
     mode.add_argument("--pad-test", action="store_true", help="check Switch Pro input for 15 seconds")
     args = parser.parse_args()
     os.environ.pop("VODKA_FSR4_INSTALLED_HOME", None)
     os.environ.pop("VODKA_FSR4_MENU", None)
+    if args.setup_crossarch and (args.wine or args.gptk):
+        parser.error("Use VODKA_ARM_WINE and VODKA_COMPARE_GPTK for CrossArch runtime overrides.")
     if args.fsr4 == "off":
         os.environ.pop("VODKA_FSR4", None)
     use_menu = (not os.getenv("LARP_DATA_DIR") and os.getenv("D3DM_ENABLE_METALFX", "1") == "1"
@@ -437,35 +441,43 @@ def main():
         exe = select_game(None if choose else saved.get("game"), check=args.check, manual=args.manual)
     print(f"Game 1.0.2.1: {exe}", flush=True)
     require_tools(args.check)
-    wine = args.wine or os.getenv("WINE") or saved.get("wine")
-    if not wine:
-        wine = default_wine()
-    if not args.check and not Path(wine).expanduser().exists():
-        wine = pick("Select CrossOver.app or bin/wine. Download CrossOver from codeweavers.com/crossover/download", manual=args.manual)
-    wine = wine_path(wine)
-    gptk = args.gptk or os.getenv("VODKA_GPTK_LIB") or saved.get("gptk")
-    if not gptk:
-        bundled = [wine.parent.parent / "lib64/apple_gptk", wine.parent.parent / "lib/apple_gptk",
-                   wine.parent.parent / "lib",
-                   HOME/"gptk/redist/lib", ROOT/"../zzoko-larp-macos/macos/cxroot-gptk4/Contents/SharedSupport/CrossOver/lib64/apple_gptk"]
-        gptk = next((p for p in bundled if metal_version(p)), None)
-    if not args.check and (not gptk or not Path(gptk).expanduser().exists()):
-        print("Download the evaluation environment from " + GPTK_LINK, flush=True)
-        gptk = pick("Select Apple's GPTK 4 evaluation environment folder containing redist/lib", manual=args.manual)
-    if not gptk:
-        raise ValueError("Supply --gptk PATH to the GPTK 4 redist/lib folder. " + GPTK_LINK)
-    lib = gptk_path(gptk)
+    if args.setup_crossarch:
+        import translator
+        wine, lib, version = translator.resolve_runtime(translator.CROSS, saved)
+        # Rosetta has separate loader and GPTK choices. Keep those intact.
+        paths = dict(saved, game=exe)
+        os.environ.update(VODKA_COMPARE_TRANSLATOR=translator.CROSS, VODKA_PROFILE=translator.PROFILE)
+    else:
+        wine = args.wine or os.getenv("WINE") or saved.get("wine")
+        if not wine:
+            wine = default_wine()
+        if not args.check and not Path(wine).expanduser().exists():
+            wine = pick("Select CrossOver.app or bin/wine. Download CrossOver from codeweavers.com/crossover/download", manual=args.manual)
+        wine = wine_path(wine)
+        gptk = args.gptk or os.getenv("VODKA_GPTK_LIB") or saved.get("gptk")
+        if not gptk:
+            bundled = [wine.parent.parent / "lib64/apple_gptk", wine.parent.parent / "lib/apple_gptk",
+                       wine.parent.parent / "lib",
+                       HOME/"gptk/redist/lib", ROOT/"../zzoko-larp-macos/macos/cxroot-gptk4/Contents/SharedSupport/CrossOver/lib64/apple_gptk"]
+            gptk = next((p for p in bundled if metal_version(p)), None)
+        if not args.check and (not gptk or not Path(gptk).expanduser().exists()):
+            print("Download the evaluation environment from " + GPTK_LINK, flush=True)
+            gptk = pick("Select Apple's GPTK 4 evaluation environment folder containing redist/lib", manual=args.manual)
+        if not gptk:
+            raise ValueError("Supply --gptk PATH to the GPTK 4 redist/lib folder. " + GPTK_LINK)
+        lib = gptk_path(gptk)
+        version = metal_version(lib)
+        paths = dict(game=exe, wine=wine, gptk=lib)
     fxc = compiler(args.check)
-    paths = dict(game=exe, wine=wine, gptk=lib)
-    print(f"Wine: {wine}\nD3DMetal {metal_version(lib)}: {lib}\nFXC: {fxc}", flush=True)
+    print(f"Wine: {wine}\nD3DMetal {version}: {lib}\nFXC: {fxc}", flush=True)
     if args.check:
         return
     save_paths(paths)
     os.environ.update(WINE=str(runtime(wine, lib)), VODKA_GPTK_LIB=str(lib), VODKA_FXC=str(fxc))
     os.environ.setdefault("VODKA_PROFILE", "macdev")
     os.chdir(ROOT)
-    if args.setup:
-        os.execl("tools/macos/build.sh", "tools/macos/build.sh")
+    if args.setup or args.setup_crossarch:
+        return os.execl("tools/macos/build.sh", "tools/macos/build.sh")
     if args.prewarm:
         print("Prewarming shaders. This can take a long time. The game will start automatically.", flush=True)
         subprocess.run(["tools/macos/vodka.sh", "prewarm", str(exe.parent)], check=True)

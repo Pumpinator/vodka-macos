@@ -147,6 +147,28 @@ class Paths(unittest.TestCase):
                 self.assertEqual(setup.os.environ["LARP_FRAME_RATE"], fps)
                 self.assertEqual(set(setup.json.loads(setup.CONFIG.read_text())), {"game", "wine", "gptk"})
 
+    def test_crossarch_setup_skips_x64_picker_and_preserves_fallback(self):
+        config = self.root/"launcher.json"
+        wine = self.root/"ARM Wine"
+        lib = self.root/"ARM GPTK"
+        for saved in ({}, {"wine": "existing loader", "gptk": "existing toolkit"}):
+            if saved:
+                config.write_text(setup.json.dumps(saved))
+            with self.subTest(saved=saved), patch.object(setup, "CONFIG", config), \
+                 patch.object(setup, "HOME", self.root), patch.dict(setup.os.environ, {}, clear=True), \
+                 patch.object(sys, "argv", ["setup.py", "--setup-crossarch", str(self.game)]), \
+                 patch.object(setup, "require_tools"), patch.object(setup, "compiler", return_value=self.game), \
+                 patch("translator.resolve_runtime", return_value=(wine, lib, "4.0b4")) as resolve, \
+                 patch.object(setup, "pick", side_effect=AssertionError("unexpected picker")), \
+                 patch.object(setup.os, "chdir"), patch.object(setup.os, "execl") as build, patch("builtins.print"):
+                setup.main()
+                resolve.assert_called_once_with("crossarch", saved)
+                build.assert_called_once_with("tools/macos/build.sh", "tools/macos/build.sh")
+                self.assertEqual(setup.json.loads(config.read_text()), dict(saved, game=str(self.game)))
+                self.assertEqual(setup.os.environ["VODKA_COMPARE_TRANSLATOR"], "crossarch")
+                self.assertEqual(setup.os.environ["VODKA_GPTK_LIB"], str(lib))
+                self.assertEqual(setup.os.environ["WINE"], str(wine))
+
     def test_no_upscaling_from_below_720p(self):
         for mode in ("quality", "ultra-quality"):
             with self.subTest(mode=mode), patch.object(setup.sys, "argv", [

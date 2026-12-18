@@ -82,11 +82,16 @@ class Start(unittest.TestCase):
         self.assertEqual(self.options("--play"), expected)
 
     def test_first_run_sets_up_missing_configuration_before_play(self):
+        self.pref.unlink()
         self.config.unlink()
-        result = self.invoke()
+        loader = self.root/"MetalSharp-Wine.app/Contents/MacOS/wine"
+        loader.parent.mkdir(parents=True)
+        loader.touch(mode=0o755)
+        self.assertEqual(self.options(FAKE_VERSION="26.5"), ["setup.py"])
+        result = self.invoke(entry="Start VODKA.command")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
-        self.assertEqual(calls[0], ["setup.py", "--setup"])
+        self.assertEqual(calls[0], ["setup.py", "--setup-crossarch"])
         self.assertEqual(calls[1][:2], ["translator.py", "crossarch"])
 
     def test_fsr4_preserves_play_preset_and_source_path(self):

@@ -27,7 +27,11 @@ zero generated frames and zero DXR builds. Exclude it from gameplay results.
 
 ## Running a local title
 
-Start with [the macOS launcher](../README.md#quick-start). Use
+Follow the [CrossArch download and setup instructions](../README.md#quick-start).
+The ARM64 MetalSharp Wine app supplies GPTK. CrossOver and CrossOver Preview
+are optional. To build without launching, use
+`./start-macos.sh --setup-crossarch "/path/to/game"`. Check the runtime with
+`./start-macos.sh --play --check`. For the Rosetta fallback use
 `./start-macos.sh --setup "/path/to/game"` to save the selection and build.
 `./start-macos.sh --check` checks paths and dependencies without a build.
 The launcher accepts a folder or a renamed executable for the known

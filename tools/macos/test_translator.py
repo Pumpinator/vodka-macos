@@ -105,6 +105,12 @@ class Comparison(unittest.TestCase):
             t.main(["crossarch", "--wine", str(app.parent)])
         self.assertIsNone(t.setup.metal_version(lib))
 
+        # A fresh installation needs only the signed app next to the launcher.
+        (self.root/"MetalSharp-Wine.app").symlink_to(app.parent)
+        with patch.object(t, "ROOT", self.root), patch.dict(os.environ, {}, clear=True), \
+             patch.object(t.subprocess, "run", side_effect=lipo):
+            self.assertEqual(t.resolve_runtime("crossarch", {}), (wine.resolve(), lib.resolve(), "4.0b4"))
+
     def test_launch_uses_verified_prefix_and_snapshot(self):
         binary = self.root/"vodka.exe"
         binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR")

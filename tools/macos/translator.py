@@ -63,6 +63,40 @@ def validate(translator, wine, lib):
     return version
 
 
+def resolve_runtime(translator, saved, wine_arg=None, toolkit=None):
+    """Use the same loader and graphics libraries for initial setup and play."""
+    arm = translator == CROSS
+    name = "MetalSharp-Wine.app" if arm else "MetalSharp-Wine-x86_64.app"
+    local = ROOT/"target/macos"/name
+    wine_arg = wine_arg or (os.getenv("VODKA_ARM_WINE") if arm else None)
+    if arm and os.access(ROOT / name / "Contents/MacOS/wine", os.X_OK):
+        local = ROOT / name
+    if not wine_arg and local.is_dir():
+        wine_arg = local
+    if not wine_arg and arm:
+        raise ValueError("Place MetalSharp-Wine.app next to Start VODKA.command or set VODKA_ARM_WINE. "
+                         "Download MetalSharp-Wine-15.0-arm64.zip from "
+                         "https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v15.0")
+    root = Path(wine_arg or saved.get("wine") or setup.default_wine()).expanduser()
+    app_loader = root / "Contents/MacOS/wine"
+    wine = setup.wine_path(app_loader.resolve() if app_loader.is_file() else root)
+    pe_arch = "aarch64" if arm else "x86_64"
+    toolkit = toolkit or os.getenv("VODKA_COMPARE_GPTK")
+    bundled = wine.parent.parent / "share/metalsharp/runtime/d3dmetal-gptk4-beta4"
+    if not toolkit and bundled.is_dir():
+        toolkit = bundled
+    if not toolkit:
+        try:
+            toolkit = setup.gptk_path(wine.parent.parent, pe_arch)
+        except ValueError:
+            toolkit = saved.get("gptk")
+    if not toolkit:
+        raise ValueError("Supply --gptk with GPTK 4 beta 4. " + setup.GPTK_LINK)
+    lib = setup.gptk_path(toolkit, pe_arch)
+    version = validate(translator, wine, lib)
+    return wine, lib, version
+
+
 def settings(home, translator, wine, lib):
     # A private home also isolates the lighting cache, NGX aliases and Wine server.
     env = {k: v for k, v in os.environ.items() if not k.startswith(
@@ -162,31 +196,7 @@ def main(argv=None):
     if args.run is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.run):
         parser.error("--run needs a new pair name using letters, numbers, underscores or hyphens")
     saved = json.loads(setup.CONFIG.read_text()) if setup.CONFIG.exists() else {}
-    arm = args.translator == CROSS
-    name = "MetalSharp-Wine.app" if arm else "MetalSharp-Wine-x86_64.app"
-    local = ROOT/"target/macos"/name
-    wine_arg = args.wine or (os.getenv("VODKA_ARM_WINE") if arm else None)
-    if not wine_arg and local.is_dir():
-        wine_arg = local
-    if not wine_arg and arm:
-        raise ValueError("Supply --wine with a native ARM64 Wine app that supports 4 KiB pages.")
-    root = Path(wine_arg or saved.get("wine") or setup.default_wine()).expanduser()
-    app_loader = root / "Contents/MacOS/wine"
-    wine = setup.wine_path(app_loader.resolve() if app_loader.is_file() else root)
-    pe_arch = "aarch64" if arm else "x86_64"
-    toolkit = args.gptk or os.getenv("VODKA_COMPARE_GPTK")
-    bundled = wine.parent.parent / "share/metalsharp/runtime/d3dmetal-gptk4-beta4"
-    if not toolkit and bundled.is_dir():
-        toolkit = bundled
-    if not toolkit:
-        try:
-            toolkit = setup.gptk_path(wine.parent.parent, pe_arch)
-        except ValueError:
-            toolkit = saved.get("gptk")
-    if not toolkit:
-        raise ValueError("Supply --gptk with GPTK 4 beta 4. " + setup.GPTK_LINK)
-    lib = setup.gptk_path(toolkit, pe_arch)
-    version = validate(args.translator, wine, lib)
+    wine, lib, version = resolve_runtime(args.translator, saved, args.wine, args.gptk)
     print(f"Requested {args.translator} with {wine} and D3DMetal {version} from {lib}", flush=True)
     launch = bool(args.run or args.play)
     if not args.probe and not launch:
@@ -204,14 +214,15 @@ def main(argv=None):
     if args.vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
+        build = "--setup-crossarch" if args.translator == CROSS else "--setup"
         if not BINARY.is_file() or not saved.get("game"):
-            raise ValueError("Run ./start-macos.sh --setup first to build the shared macdev binary.")
+            raise ValueError(f"Run ./start-macos.sh {build} first to build the shared macdev binary.")
         # Older builds trust VirtualApple alone and can mislabel CrossArch.
         with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as binary:
             if binary.find(b"VODKA_COMPARE_TRANSLATOR") < 0:
-                raise ValueError("Rebuild with ./start-macos.sh --setup for in-process translator checks.")
+                raise ValueError(f"Rebuild with ./start-macos.sh {build} for in-process translator checks.")
             if history and binary.find(b"LARP_MACOS_DRAW_HISTORY") < 0:
-                raise ValueError("Rebuild with ./start-macos.sh --setup for draw history support.")
+                raise ValueError(f"Rebuild with ./start-macos.sh {build} for draw history support.")
         game = setup.resolve_game(saved["game"], interactive=False)
         fxc = setup.compiler(True)
         manifest = dict(binary=setup.digest(BINARY), game=str(game), game_hash=setup.GAME_HASH,
