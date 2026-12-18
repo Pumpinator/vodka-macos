@@ -204,7 +204,7 @@ fn save_screenshot() -> Screenshot {
     let path = folder.join(format!("{local_id}.png"));
     larp_core::policy::ensure_outside_repo(&path)?;
     write_new(&path, |file| file.write_all(&png))?;
-    tracing::info!(path = %path.display(), "screenshot: saved PNG");
+    tracing::info!(%local_id, "screenshot: saved PNG");
     Ok(result)
 }
 

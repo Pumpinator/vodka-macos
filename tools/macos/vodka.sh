@@ -16,7 +16,7 @@ export LARP_DATA_DIR="${LARP_DATA_DIR:-$(windows "$LARP_MACOS_HOME/data")}"
 if [ -n "${LARP_PHOTO_DIR:-}" ]; then
     case "$LARP_PHOTO_DIR" in
         /*)
-            mkdir -p "$LARP_PHOTO_DIR"
+            # The title checks the repository boundary before creating this folder.
             export LARP_PHOTO_DIR="$(windows "$LARP_PHOTO_DIR")"
             ;;
     esac
