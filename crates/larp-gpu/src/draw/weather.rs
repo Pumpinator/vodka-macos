@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, Weak};
 pub(super) struct Count {
     count: u64,
     args: u64,
+    count_len: u64,
+    args_len: u64,
     from: Weak<Shadow>,
     to: Weak<Shadow>,
 }
@@ -26,9 +28,11 @@ static LATEST: Mutex<Option<Count>> = Mutex::new(None);
 impl Count {
     fn copy(&self, list: &HostList, draw: Option<&Arc<Shadow>>) {
         let (Some(from), Some(to)) = (self.from.upgrade(), self.to.upgrade()) else { return };
+        // A 4-byte prefix can resolve to a different registered shadow
+        // than the full descriptor. Recheck the exact ranges bound above.
         if draw.is_some_and(|actual| !Arc::ptr_eq(actual, &to))
-            || !shadow::find(self.count, 4).is_some_and(|now| Arc::ptr_eq(&now, &from))
-            || !shadow::find(self.args, 8).is_some_and(|now| Arc::ptr_eq(&now, &to))
+            || !shadow::find(self.count, self.count_len).is_some_and(|now| Arc::ptr_eq(&now, &from))
+            || !shadow::find(self.args, self.args_len).is_some_and(|now| Arc::ptr_eq(&now, &to))
         {
             return;
         }
@@ -66,27 +70,25 @@ impl State {
                     return None;
                 }
                 let view = crate::descriptor::view(handle)?;
-                let Some((addr, size)) = crate::descriptor::host::buffer_range(&view) else { continue };
+                let (addr, size, _) = crate::descriptor::host::weather_buffer(&view, u.kind == ResourceType::Uav)?;
                 let slot = match u.kind {
                     ResourceType::Srv if size >= 4 => &mut count,
                     ResourceType::Uav if size >= 8 => &mut args,
-                    _ => continue,
+                    _ => return None,
                 };
                 // Never guess which of two distinct buffers to overwrite.
-                if addr == 0 || !addr.is_multiple_of(4) || addr.checked_add(size).is_none()
-                    || slot.replace(addr).is_some_and(|prev| prev != addr)
-                {
+                if slot.replace((addr, size)).is_some_and(|prev| prev != (addr, size)) {
                     return None;
                 }
             }
         }
-        let (count, args) = (count?, args?);
-        let from = shadow::find(count, 4)?;
-        let to = shadow::find(args, 8)?;
-        if from.left(count) < 4 || to.left(args) < 8 {
+        let ((count, count_len), (args, args_len)) = (count?, args?);
+        let from = shadow::find(count, count_len)?;
+        let to = shadow::find(args, args_len)?;
+        if from.left(count) < count_len || to.left(args) < args_len {
             return None;
         }
-        Some(Count { count, args, from: Arc::downgrade(&from), to: Arc::downgrade(&to) })
+        Some(Count { count, args, count_len, args_len, from: Arc::downgrade(&from), to: Arc::downgrade(&to) })
     }
 
     pub(super) fn weather_dispatch(&mut self, list: &HostList, p: &HostPipeline) {
@@ -140,6 +142,10 @@ impl State {
         let Some((addr, len, typed)) = crate::descriptor::host::weather_buffer(view, uav) else {
             return Ok(None);
         };
+        if uav && !typed {
+            // Raw and structured UAVs already have a suitable host descriptor.
+            return Ok(None);
+        }
         if (uav || !typed) && !crate::regions::in_taken(addr as usize, len as usize) {
             return Ok(None);
         }

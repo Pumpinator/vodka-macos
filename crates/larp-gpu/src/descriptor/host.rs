@@ -3261,26 +3261,40 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
 /// textures, unrelated typed views, or UAVs with a separate counter.
 /// Returns (address, bytes, was typed).
 pub(crate) fn weather_buffer(view: &View, uav: bool) -> Option<(u64, u64, bool)> {
-    let (base, words): (u64, &[u32; 10]) = match view {
-        View::Shader(r, Some(w)) if !uav => (crate::resource::buffer_bytes(*r as crate::object::This)?.0 as u64, w),
-        View::Unordered(r, 0, Some(w)) if uav => (crate::resource::buffer_bytes(*r as crate::object::This)?.0 as u64, w),
+    let (base, width, words): (u64, u64, &[u32; 10]) = match view {
+        View::Shader(r, Some(w)) if !uav => {
+            let (ptr, len) = crate::resource::buffer_bytes(*r as crate::object::This)?;
+            (ptr as u64, len, w)
+        }
+        View::Unordered(r, 0, Some(w)) if uav => {
+            let (ptr, len) = crate::resource::buffer_bytes(*r as crate::object::This)?;
+            (ptr as u64, len, w)
+        }
         View::Placed(write, resource, desc) if resource[0] == 1 && *write == uav => (
             u64::from(desc[10]) | u64::from(desc[11]) << 32,
+            u64::from(resource[4]) | u64::from(resource[5]) << 32,
             desc[..10].try_into().ok()?,
         ),
         _ => return None,
     };
     let (first, count, stride, typed) = if uav {
         let d = uav_desc(words);
-        if d.ViewDimension != D3D12_UAV_DIMENSION_BUFFER || d.Format != DXGI_FORMAT_R32_UINT {
+        if d.ViewDimension != D3D12_UAV_DIMENSION_BUFFER {
             return None;
         }
         // SAFETY: the view dimension selects the buffer member.
         let b = unsafe { d.Anonymous.Buffer };
-        if b.StructureByteStride != 0 || b.Flags.0 != 0 || b.CounterOffsetInBytes != 0 {
+        if b.CounterOffsetInBytes != 0 {
             return None;
         }
-        (b.FirstElement, b.NumElements, 4, true)
+        let typed = d.Format == DXGI_FORMAT_R32_UINT && b.StructureByteStride == 0 && b.Flags.0 == 0;
+        let raw = d.Format == DXGI_FORMAT_R32_TYPELESS && b.StructureByteStride == 0 && b.Flags == D3D12_BUFFER_UAV_FLAG_RAW;
+        let structured = d.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0 && b.Flags.0 == 0;
+        if !typed && !raw && !structured {
+            return None;
+        }
+        let stride = if structured { u64::from(b.StructureByteStride) } else { 4 };
+        (b.FirstElement, b.NumElements, stride, typed)
     } else {
         let d = srv_desc(words);
         if d.ViewDimension != D3D12_SRV_DIMENSION_BUFFER {
@@ -3289,17 +3303,21 @@ pub(crate) fn weather_buffer(view: &View, uav: bool) -> Option<(u64, u64, bool)>
         // SAFETY: the view dimension selects the buffer member.
         let b = unsafe { d.Anonymous.Buffer };
         let typed = d.Format == DXGI_FORMAT_R32_UINT && b.StructureByteStride == 0 && b.Flags.0 == 0;
-        let raw = d.Format == DXGI_FORMAT_R32_TYPELESS && b.Flags.0 == D3D12_BUFFER_SRV_FLAG_RAW.0;
-        let structured = d.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0;
+        let raw = d.Format == DXGI_FORMAT_R32_TYPELESS && b.StructureByteStride == 0 && b.Flags == D3D12_BUFFER_SRV_FLAG_RAW;
+        let structured = d.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0 && b.Flags.0 == 0;
         if !typed && !raw && !structured {
             return None;
         }
         (b.FirstElement, b.NumElements, element_size(&d), typed)
     };
-    let addr = base.checked_add(first.checked_mul(stride)?)?;
+    let offset = first.checked_mul(stride)?;
+    let addr = base.checked_add(offset)?;
     let len = u64::from(count).checked_mul(stride)?;
+    if base == 0 || offset.checked_add(len)? > width || !stride.is_multiple_of(4) {
+        return None;
+    }
     addr.checked_add(len)?;
-    (len > 0 && len.is_multiple_of(4) && addr.is_multiple_of(4)).then_some((addr, len, typed))
+    (len > 0 && addr.is_multiple_of(4)).then_some((addr, len, typed))
 }
 
 /// The title memory the host slot of buffer view `view` is made on
@@ -5613,6 +5631,15 @@ mod tests {
         write[4] = 64;
         write[10] = 0x10000;
         assert_eq!(weather_buffer(&View::Placed(true, resource, write), true), Some((0x10010, 256, true)));
+        let args = |d| weather_buffer(&View::Placed(true, resource, d), true);
+        write[6] = 4; // separate counter
+        assert_eq!(args(write), None);
+        write[6] = 0;
+        write[0] = DXGI_FORMAT_R32_TYPELESS.0 as u32;
+        write[8] = D3D12_BUFFER_UAV_FLAG_RAW.0 as u32;
+        assert_eq!(args(write), Some((0x10010, 256, false)));
+        write[4] = 1024; // full range crosses the end despite a valid first dword
+        assert_eq!(args(write), None);
         desc[0] = DXGI_FORMAT_R32G32B32A32_FLOAT.0 as u32;
         assert_eq!(read(desc), None);
         desc[0] = DXGI_FORMAT_R32_TYPELESS.0 as u32;

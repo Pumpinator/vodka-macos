@@ -10332,6 +10332,10 @@ impl State {
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
+        // A weather program can reinterpret an ordinary descriptor as a
+        // live raw view. Build it from a fresh snapshot, never from (or
+        // into) a persistent, transient, or packed table shared by stages.
+        let weather = crate::pipeline::weather_particles(self.pipeline as This).is_some();
         let TableScratch { words, starts, selected, twins, viewed, kinds, snapshot } = scratch;
         let Some((heap, host, heap_key, staged_here, list_id, live_serial)) = list_ctx else {
             if self.heaps[0] == 0 {
@@ -10446,12 +10450,12 @@ impl State {
                 }
                 At::Persistent(i) => self.persistent.get_mut(&i).map(Box::as_mut),
             };
-            let cacheable = cfg!(not(feature = "diagnostics")) && single_table_stage && picks.is_empty();
+            let cacheable = !weather && cfg!(not(feature = "diagnostics")) && single_table_stage && picks.is_empty();
             let mut cached_own = None;
             let mut rebuilt = None;
             let stood;
             let captured;
-            let built: &Built = if let Some(built) = existing
+            let built: &Built = if !weather && let Some(built) = existing
                 && !check_constants
                 && built.made
                 && built.part == self.part
@@ -10471,12 +10475,16 @@ impl State {
                 built
             } else {
                 captured = true;
-                let lent = self.lent.take().unwrap_or_default();
-                let mut built = std::mem::replace(self.built_mut(compute, at), lent);
+                let mut built = if weather {
+                    Box::<Built>::default()
+                } else {
+                    let lent = self.lent.take().unwrap_or_default();
+                    std::mem::replace(self.built_mut(compute, at), lent)
+                };
                 stood = self.try_stand(&mut built, |state, built| {
                     state.stand(
                         list, host, heap, heap_key, staged_here, (table, first, described), now, reads,
-                        built, snapshot, &table_plan.half_dwords,
+                        built, snapshot, &table_plan.half_dwords, weather,
                     )
                 });
                 rebuilt.insert(built)
@@ -10524,7 +10532,7 @@ impl State {
                     snapshot.entries[i] = record;
                 }
             }
-            let needs_own = !twins.is_empty() || !viewed.is_empty() || pack_shifts;
+            let needs_own = weather || !twins.is_empty() || !viewed.is_empty() || pack_shifts;
             let placed = built.placement(slot, at, reach, needs_own, cached_own);
             let own_start = if stood.is_some() && placed.is_none() {
                 let start = words.len();
@@ -10547,7 +10555,7 @@ impl State {
             } else {
                 None
             };
-            if let Some(built) = rebuilt {
+            if !weather && let Some(built) = rebuilt {
                 self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             }
             stood?;
@@ -10596,11 +10604,9 @@ impl State {
                     Some(())
                 })?;
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
-                if cfg!(not(feature = "diagnostics"))
-                    && single_table_stage
+                if cacheable
                     && twins.is_empty()
                     && (!viewed.is_empty() || pack_shifts)
-                    && picks.is_empty()
                     && reach as usize <= len
                 {
                     last_own_cache_key = Some((b_chunk, b_offset, table_plan_ptr));
@@ -10619,7 +10625,7 @@ impl State {
                     if !word.is_some_and(|w| w & larp_shader::emit::CONSTANTS_IN_HEAP != 0) {
                         continue;
                     }
-                    let view = if persistent {
+                    let view = if persistent && !weather {
                         self.built_ref(compute, at).at.get(k).and_then(|&i| {
                             let entry = usize::from(i).checked_sub(1)?;
                             decoded_view(crate::descriptor::record_from_words(snapshot.entries[entry]))
@@ -10761,6 +10767,7 @@ impl State {
         built: &mut Built,
         snapshot: &mut TableSnapshot,
         halves: &[u32],
+        weather: bool,
     ) -> Option<()> {
         use crate::tablefill::{self, N};
         let in_heap = view_records_in(heap, table);
@@ -10813,7 +10820,7 @@ impl State {
         let revision = (scope.seq, scope.published);
         let mut insert = None;
         let mut hit = false;
-        if !stands && let Described::Transient(layout) = described {
+        if !weather && !stands && let Described::Transient(layout) = described {
             let mode = transient_mode();
             if !matches!(mode, TransientMode::Off) && all_in_heap && scope.moved == now.moved
                 && count <= TRANSIENT_MAX_SLOTS && (1..=TRANSIENT_MAX_ENTRIES).contains(&built.entries.len())
