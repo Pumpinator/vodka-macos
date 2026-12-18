@@ -134,6 +134,35 @@ fn water_tap_rules(
 
 const S_NOP: u32 = 0xBF80_0000;
 
+// Weather particle visibility prepass (64974027a11daa59). D3DMetal's
+// image_atomic_umax at 0x0e8c can report no winner and kill every rain
+// fragment. Keep stencil, occlusion and alpha clipping. Let MAX blending
+// resolve visibility by skipping only the two post-atomic kill instructions.
+const RAIN_PREPASS: Code = Code {
+    len: 4416,
+    fnv: 0x13f0_69f6_805e_466c,
+    from: 0x0ea8,
+    to: 0x0eb0,
+    every_host: true,
+    words: &[S_NOP, S_NOP],
+};
+
+fn rain_rule(len: usize, fnv: u64, metal: bool) -> Option<&'static Code> {
+    (metal && len == RAIN_PREPASS.len && fnv == RAIN_PREPASS.fnv).then_some(&RAIN_PREPASS)
+}
+
+#[test]
+fn rain_prepass_is_metal_only_and_keeps_occlusion() {
+    let (len, fnv) = (RAIN_PREPASS.len, RAIN_PREPASS.fnv);
+    assert!(rain_rule(len, fnv, false).is_none());
+    assert!(rain_rule(len, fnv ^ 1, true).is_none());
+    assert!(rain_rule(len - 4, fnv, true).is_none());
+    let mut code = vec![0u8; len];
+    apply_code_rules(&mut code, rain_rule(len, fnv, true));
+    assert_eq!(code[0xea8..0xeb0], S_NOP.to_le_bytes().repeat(2));
+    assert!(code[..0xea8].iter().chain(&code[0xeb0..]).all(|&b| b == 0));
+}
+
 /// The rules for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
@@ -143,6 +172,7 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     code_rules_with(len, fnv, sun_tile_pack)
         .chain(water_tap_rules(len, fnv, water_taps_enabled))
+        .chain(rain_rule(len, fnv, super::host_metal()))
 }
 
 fn code_rules_with(

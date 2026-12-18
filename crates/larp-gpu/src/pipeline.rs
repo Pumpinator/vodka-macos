@@ -935,6 +935,7 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
     order_histogram: bool,
+    weather: Option<WeatherParticles>,
 }
 
 pub(crate) fn orders_histogram(this: This) -> bool {
@@ -1001,6 +1002,37 @@ pub(crate) fn bound(this: This) {
     for shader in &p.shaders {
         tracing::trace!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "pipeline: first bind");
     }
+}
+
+/// A program of the weather particle system (falling rain) that the live
+/// particle count is carried between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WeatherParticles {
+    /// The compute pass that updates particles and writes live indices/count.
+    Update,
+    /// The compute pass that ends the update: it reads the live count and
+    /// writes the draws' arguments.
+    EndUpdate,
+    /// The compute pass that follows it on the same list.
+    Sort,
+    /// A draw of the particles, run from those arguments.
+    Draw,
+}
+
+/// The weather particle programs by shader hash.
+const WEATHER_PARTICLES: [(&str, WeatherParticles); 6] = [
+    ("ce9bffef35f184db", WeatherParticles::Update),
+    ("1c7e5f3b44c89040", WeatherParticles::EndUpdate),
+    ("38c29f6b6174d69f", WeatherParticles::Sort),
+    ("175b7bea0cfc9a9c", WeatherParticles::Draw),
+    ("64974027a11daa59", WeatherParticles::Draw),
+    ("89e9ab1395b5d1c9", WeatherParticles::Draw),
+];
+
+/// Classify once when making the pipeline. A released pipeline and its
+/// shaders can both be allocated again at the same addresses.
+pub(crate) fn weather_particles(this: This) -> Option<WeatherParticles> {
+    if this.is_null() { None } else { pipeline(this).weather }
 }
 
 /// The host pipeline of a title pipeline; `None` if one of its shaders does
@@ -1193,6 +1225,13 @@ fn hand_out(
         host,
         quad,
         builder,
+        weather: if larp_shader::emit::host_metal() {
+            shaders.iter().find_map(|s| {
+                WEATHER_PARTICLES.iter().find(|(h, _)| *h == s.hash.as_str()).map(|(_, w)| *w)
+            })
+        } else {
+            None
+        },
         order_histogram: larp_core::host::on_macos()
             && shaders.iter().any(|s| s.stage == "compute" && clears_histogram(&s.container)),
         shaders,

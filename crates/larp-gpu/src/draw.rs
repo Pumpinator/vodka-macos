@@ -29,6 +29,7 @@ use crate::shadow::UploadUnavailable;
 use crate::tablefill::Described;
 
 mod water;
+mod weather;
 
 /// A missing copy may have a defined fallback. A refused upload must
 /// instead drop the bind so the next draw can retry it.
@@ -572,6 +573,7 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
+    weather_pending: Option<weather::Count>,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -5260,6 +5262,7 @@ impl State {
         use crate::host::Reuse;
         let State {
             pipeline,
+            weather_pending,
             heaps,
             graphics,
             compute,
@@ -5363,6 +5366,7 @@ impl State {
             crate::descriptor::release_dynamic(heap, first, n);
         }
         *pipeline = 0;
+        *weather_pending = None;
         *heaps = [0; 2];
         graphics.reuse();
         compute.reuse();
@@ -7866,6 +7870,7 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        self.weather_dispatch(list, p);
         self.observe_rr_dispatch(p);
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
@@ -11432,7 +11437,10 @@ impl State {
         };
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
-        if let Some(region) = staged_here
+        // A cached staged view can name the stale enclosing buffer instead
+        // of the weather shader's live UAV-written copy.
+        let weather = read && crate::pipeline::weather_particles(self.pipeline as This).is_some();
+        if !weather && let Some(region) = staged_here
             && let Some(r) = &record
             && let Some((e, ready)) = self.staged_memo.repeat(
                 StagedMemo::key(r), region, &mut self.seen, read, None,
@@ -11447,7 +11455,7 @@ impl State {
             let lasts = ready.unwrap_or(if e.texture() { Lasts::Textures } else { Lasts::Buffers });
             return Some(Entry { word: e.slot, owed: ready.is_none(), lasts, own: Own::None });
         }
-        if let Some((base, slots)) = staged_here
+        if !weather && let Some((base, slots)) = staged_here
             && let Some(r) = &record
             && let Some(q) = stage::quick(r)
             && let Some(n) = stage::numbered_in(base, slots, q.index)
@@ -11490,6 +11498,12 @@ impl State {
         let view = match (record, staged_here) {
             (Some(r), Some((base, slots))) => match stage::take(&r, &self.live) {
                 Got::Staged(taken) => {
+                    if weather && !taken.is_texture()
+                        && let Some(slot) = self.weather_slot(list, host, heap_key, kind, taken.view()).ok()?
+                    {
+                        count(single_kind);
+                        return Some(Entry { word: slot, owed: true, lasts: Lasts::Buffers, own: Own::None });
+                    }
                     // What its making noted (a structured view read raw).
                     #[cfg(feature = "diagnostics")]
                     let why = taken.why();
@@ -11620,6 +11634,10 @@ impl State {
                 }
             },
             Some(view) => {
+                if weather && let Some(slot) = self.weather_slot(list, host, heap_key, kind, &view).ok()? {
+                    count(single_kind);
+                    return Some(Entry { word: slot, owed: true, lasts: Lasts::Buffers, own: Own::None });
+                }
                 let index = match kept_as(Own::View) {
                     Some(index) => index,
                     None => match self.held_view(heap_key, host, &view) {
@@ -11656,6 +11674,9 @@ impl State {
         words: [u64; 4],
         kind: ResourceType,
     ) -> Option<u32> {
+        // A weather descriptor comes from the live copy, so never reuse a
+        // normal cached byte view (or let a later pass reuse our override).
+        let weather = crate::pipeline::weather_particles(self.pipeline as This).is_some();
         let kind_tag = match kind {
             ResourceType::Srv => 0u8,
             ResourceType::Uav => 1,
@@ -11663,12 +11684,16 @@ impl State {
             _ => 3,
         };
         let key = (heap_key, words, kind_tag);
-        if let Some(&cached) = self.byte_views.get(&key) {
+        if !weather && let Some(&cached) = self.byte_views.get(&key) {
             return Some(cached);
         }
         let Some(view) = decoded_view(crate::descriptor::record_from_words(words)) else {
             return Some(host.title_null());
         };
+        if weather && let Some(slot) = self.weather_slot(list, host, heap_key, kind, &view).ok()? {
+            crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+            return Some(slot);
+        }
         let index = self.held_view(heap_key, host, &view).ok()??;
         readable(list, kind, &view, None).ok()?;
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
@@ -12351,6 +12376,9 @@ impl State {
             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         let (clamped, at, exec_kind, exec_stride) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
+            if matches!(kind, DRAW | INDEXED) && len >= 8 {
+                self.weather_draw_count(list, arguments, &args);
+            }
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
             }
@@ -12480,6 +12508,7 @@ impl State {
             return false;
         }
         if exec_kind == DISPATCH {
+            self.weather_dispatch(list, p);
             self.observe_rr_dispatch(p);
         }
         // Any dispatch/mesh or storing draw could modify indirect buffers read later.

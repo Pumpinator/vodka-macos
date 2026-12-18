@@ -3256,6 +3256,52 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     ))
 }
 
+/// Metal rawBufferLoad/Store on the weather shaders needs a raw view
+/// even where the title describes a plain R32_UINT slot. Never reinterpret
+/// textures, unrelated typed views, or UAVs with a separate counter.
+/// Returns (address, bytes, was typed).
+pub(crate) fn weather_buffer(view: &View, uav: bool) -> Option<(u64, u64, bool)> {
+    let (base, words): (u64, &[u32; 10]) = match view {
+        View::Shader(r, Some(w)) if !uav => (crate::resource::buffer_bytes(*r as crate::object::This)?.0 as u64, w),
+        View::Unordered(r, 0, Some(w)) if uav => (crate::resource::buffer_bytes(*r as crate::object::This)?.0 as u64, w),
+        View::Placed(write, resource, desc) if resource[0] == 1 && *write == uav => (
+            u64::from(desc[10]) | u64::from(desc[11]) << 32,
+            desc[..10].try_into().ok()?,
+        ),
+        _ => return None,
+    };
+    let (first, count, stride, typed) = if uav {
+        let d = uav_desc(words);
+        if d.ViewDimension != D3D12_UAV_DIMENSION_BUFFER || d.Format != DXGI_FORMAT_R32_UINT {
+            return None;
+        }
+        // SAFETY: the view dimension selects the buffer member.
+        let b = unsafe { d.Anonymous.Buffer };
+        if b.StructureByteStride != 0 || b.Flags.0 != 0 || b.CounterOffsetInBytes != 0 {
+            return None;
+        }
+        (b.FirstElement, b.NumElements, 4, true)
+    } else {
+        let d = srv_desc(words);
+        if d.ViewDimension != D3D12_SRV_DIMENSION_BUFFER {
+            return None;
+        }
+        // SAFETY: the view dimension selects the buffer member.
+        let b = unsafe { d.Anonymous.Buffer };
+        let typed = d.Format == DXGI_FORMAT_R32_UINT && b.StructureByteStride == 0 && b.Flags.0 == 0;
+        let raw = d.Format == DXGI_FORMAT_R32_TYPELESS && b.Flags.0 == D3D12_BUFFER_SRV_FLAG_RAW.0;
+        let structured = d.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0;
+        if !typed && !raw && !structured {
+            return None;
+        }
+        (b.FirstElement, b.NumElements, element_size(&d), typed)
+    };
+    let addr = base.checked_add(first.checked_mul(stride)?)?;
+    let len = u64::from(count).checked_mul(stride)?;
+    addr.checked_add(len)?;
+    (len > 0 && len.is_multiple_of(4) && addr.is_multiple_of(4)).then_some((addr, len, typed))
+}
+
 /// The title memory the host slot of buffer view `view` is made on
 /// (address, bytes): the whole buffer the view is of, which is what
 /// [`make`] finds the host copy by. [`buffer_range`] is the part of it the
@@ -5545,6 +5591,43 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_buffer_limits_raw_overrides_to_matching_buffer_views() {
+        let mut resource = [0u32; 14];
+        resource[0] = 1;
+        resource[4] = 4096;
+        let mut desc = [0u32; 16];
+        desc[0] = DXGI_FORMAT_R32_UINT.0 as u32;
+        desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
+        desc[4] = 4; // FirstElement
+        desc[6] = 64; // NumElements
+        desc[10] = 0x10000;
+        let read = |d| weather_buffer(&View::Placed(false, resource, d), false);
+        assert_eq!(read(desc), Some((0x10010, 256, true)));
+        assert_eq!(weather_buffer(&View::Placed(false, resource, desc), true), None);
+        let mut write = [0u32; 16];
+        write[0] = desc[0];
+        write[1] = D3D12_UAV_DIMENSION_BUFFER.0 as u32;
+        write[2] = 4;
+        write[4] = 64;
+        write[10] = 0x10000;
+        assert_eq!(weather_buffer(&View::Placed(true, resource, write), true), Some((0x10010, 256, true)));
+        desc[0] = DXGI_FORMAT_R32G32B32A32_FLOAT.0 as u32;
+        assert_eq!(read(desc), None);
+        desc[0] = DXGI_FORMAT_R32_TYPELESS.0 as u32;
+        desc[8] = D3D12_BUFFER_SRV_FLAG_RAW.0 as u32;
+        assert_eq!(read(desc), Some((0x10010, 256, false)));
+        desc[0] = DXGI_FORMAT_UNKNOWN.0 as u32;
+        desc[8] = 0;
+        desc[7] = 32;
+        assert_eq!(read(desc), Some((0x10080, 2048, false)));
+        desc[10] += 2;
+        assert_eq!(read(desc), None);
+        desc[10] -= 2;
+        desc[5] = u32::MAX;
+        assert_eq!(read(desc), None);
+    }
 
     #[test]
     fn raw_srv_writes_visible_directly_or_publishes_from_shadow() {
