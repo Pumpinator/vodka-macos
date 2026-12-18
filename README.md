@@ -9,45 +9,68 @@ Bring your own unpacked Xbox Series game files. The tested executable is version
 
 ## Quick start
 
-1. Install [Apple Command Line Tools](https://developer.apple.com/xcode/resources/)
-   and [Homebrew](https://brew.sh/). Install [CrossOver for Mac](https://www.codeweavers.com/crossover/download)
-   and download the [Game Porting Toolkit evaluation environment](https://developer.apple.com/download/all/?q=Game%20Porting%20Toolkit).
-   Apple may require sign-in. If CrossOver already includes D3DMetal 4.0 beta 3
-   or newer and the DXC library, you can skip the separate toolkit download.
-2. [Download the source ZIP](https://github.com/mathiash98/vodka-macos/archive/refs/heads/main.zip)
-   and extract it, or clone this repository. For CrossArch, place the signed
-   [ARM64 Wine app](#crossarch-on-apple-silicon) in `target/macos/` before launching.
-3. Double-click **Start VODKA.command**. The launcher checks dependencies, asks
-   before installing missing build tools, builds VODKA and opens the game in a window.
-   If Finder cannot run the shortcut, open Terminal in the extracted folder and
-   run `sh ./start-macos.sh`.
-4. Select the **game folder** or a **library folder** on any drive. You can also
-   pick the executable, **MicrosoftGame.config**, a required DLL or a **.rpf**
-   archive in the game’s root folder. VODKA checks the executable’s SHA-256,
-   so a renamed file works even without an extension. If several copies match,
-   choose one from the list. If you move the game later, the picker opens again.
-5. If asked for GPTK, select the folder containing **redist/lib** or select
-   **redist/lib** directly. It must contain **external** and **wine**. Keep it
-   in a permanent location, since the launcher links to it. A mounted disk
-   image must stay mounted while the game is running.
+### Recommended setup for Apple silicon running macOS 27 or newer
 
-**Seeing “Selection cancelled”?** Run `sh ./start-macos.sh --manual` from the
-extracted folder. Drag the game folder from Finder into Terminal and press
-Return. Check each prompt before dragging another folder. A prompt for GPTK
-needs the toolkit from step 5. Press Return on an empty line to quit.
+**The linked setup ZIP works without CrossOver or CrossOver Preview.** The signed ARM64
+MetalSharp Wine app includes GPTK 4 beta 4. Setup still uses
+[Rosetta 2](https://support.apple.com/en-us/102527) for build tools and
+offers to install it if needed.
 
-**Updating an existing CrossArch installation**
+1. Install [Homebrew](https://brew.sh/) and the [Apple Command Line Tools](https://developer.apple.com/xcode/resources/)
+   (`xcode-select --install` in Terminal).
+2. [Download the VODKA CrossArch setup ZIP](https://github.com/mathiash98/vodka-macos/archive/refs/heads/crossarch-quick-start.zip)
+   and unzip it. Use this ZIP for the preview. The current main branch still
+   checks for x64 Wine during first setup.
+3. [Download MetalSharp-Wine-15.0-arm64.zip](https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip)
+   from the [v15.0 release](https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v15.0).
+   Unzip it and drag the whole **MetalSharp-Wine.app** next to **Start VODKA.command**.
+   Finder may hide the `.app` extension.
+4. Double-click **Start VODKA.command**. Select your unpacked game folder
+   and approve any missing build tools. If Finder cannot run the shortcut,
+   open Terminal in the VODKA folder and run `sh ./start-macos.sh --play`.
+5. Look for **Series S • CrossArch • Metal 4** in Terminal. The first build
+   and full shader prewarm can take a while. Keep Terminal open.
 
-After pulling v0.7.7, run `./start-macos.sh --setup` once to rebuild the CLI.
-The play preset reuses the existing executable. Keep your shader cache.
-The first launch refreshes Metal translations. Full preloading can take much
-longer than the shader scan, especially after a change to the translator.
+To verify the runtime without starting the game, run `./start-macos.sh --play --probe`.
+If you see a CrossOver picker, check the app location and macOS version.
+See [CrossArch options](#crossarch-on-apple-silicon) for custom locations.
+
+**Updating the preview or moving the game** — Run `./start-macos.sh --setup-crossarch`
+to rebuild after updating the source. Add `--choose` to pick a different game
+or `--manual` to enter its path in Terminal. Then launch normally. Keep
+your shader cache.
+
+### Using the main branch or Rosetta
+
+If you [download main](https://github.com/mathiash98/vodka-macos/archive/refs/heads/main.zip)
+or clone this repository, put **MetalSharp-Wine.app** in `target/macos/`.
+Create these folders if needed. First run `./start-macos.sh --setup` with
+the x64 Wine dependencies below, then `./start-macos.sh --play` for CrossArch.
+The `--setup-crossarch` shortcut and placing the app next to the launcher
+are specific to the preview ZIP.
+
+For the standard x64 Wine route, install the same build tools and VODKA,
+then install [CrossOver for Mac](https://www.codeweavers.com/crossover/download).
+Run `./start-macos.sh --quick-start`. If your Wine installation lacks
+D3DMetal 4.0 beta 3 or newer with DXC, download the
+[Game Porting Toolkit evaluation environment](https://developer.apple.com/download/all/?q=Game%20Porting%20Toolkit)
+(Apple sign-in may be required). Select the folder containing **redist/lib**
+or **redist/lib** itself. Keep it accessible on disk.
+
+### Selecting the game
+
+Select a game or library folder on any drive. You can also pick the
+executable, **MicrosoftGame.config**, a required DLL or a **.rpf** archive
+in the game’s root folder. VODKA checks the executable’s SHA-256, so a
+renamed file works even without an extension. If several copies match,
+choose one from the list. If the picker fails, use `--setup-crossarch --manual`
+in the preview or `--setup --manual` on main and drag the folder into Terminal.
 
 ### Terminal and changing paths
 
 ```sh
-git clone https://github.com/mathiash98/vodka-macos.git
-cd vodka-macos
+# Open Terminal in the extracted VODKA folder.
+./start-macos.sh --play --check
 ./start-macos.sh
 ```
 
@@ -71,11 +94,12 @@ below use the standard launcher unless listed under [CrossArch](#crossarch-on-ap
 | Select a library or external disk folder | `./start-macos.sh "/Volumes/Games/My Library"` |
 | Supply all paths yourself | `./start-macos.sh --wine "/Applications/CrossOver.app" --gptk "/Volumes/Games/GPTK/redist/lib" "/Volumes/Games/My Game/Renamed.exe"` |
 | Check dependencies and paths without starting | `./start-macos.sh --check "/path/to/game"` |
-| Set up and build only | `./start-macos.sh --setup "/path/to/game"` |
+| Build with CrossArch in the preview ZIP | `./start-macos.sh --setup-crossarch "/path/to/game"` |
+| Build with x64 Wine | `./start-macos.sh --setup "/path/to/game"` |
 | Prewarm shaders and launch with the standard Rosetta runtime | `sh ./start-macos.sh --prewarm` |
 | Test the Switch Pro for 15 seconds | `./start-macos.sh --pad-test` |
 
-The launcher remembers the game, Wine and GPTK paths in
+The launcher saves the game path and any Rosetta Wine and GPTK paths in
 `~/.cache/vodka-macos/launcher.json`. Story saves are in **data/** under
 the same directory. Rosetta uses **cache/** for compiled shaders. CrossArch
 keeps its own cache and play logs under **translator-comparison/.play/crossarch/**. Back up
@@ -83,7 +107,7 @@ keeps its own cache and play logs under **translator-comparison/.play/crossarch/
 CrossOver application untouched. The first launch can spend several minutes
 compiling shaders.
 
-Setup also looks for CrossOver Preview when regular CrossOver is absent.
+Rosetta setup also looks for CrossOver Preview when regular CrossOver is absent.
 If both are installed, use `./start-macos.sh --wine "/Applications/CrossOver Preview.app"`
 to select Preview. Use `--gptk` to point to an external GPTK if needed.
 VODKA uses its own Wine prefix. You don't need to create a default bottle.
@@ -141,8 +165,8 @@ full preparation for one session and `--quick-start` returns to selective loadin
 | Mac | Apple silicon with hardware ray tracing. Tested on M5 Pro with macOS 27.2.1. Other Macs are unverified. |
 | [ARM64 MetalSharp Wine](#crossarch-on-apple-silicon) | Enables the CrossArch default on macOS 27 or later. The tested app includes GPTK 4 beta 4. |
 | [Rosetta 2](https://support.apple.com/en-us/102527) | Used for setup and the standard x64 Wine path. The launcher offers Apple’s installer when missing. |
-| [Wine via CrossOver](https://www.codeweavers.com/crossover/download) | Tested with CrossOver 26.3, Wine 11.0. Use a licensed install or trial. A suitable standalone Wine tree can also be selected with `--wine`. |
-| [Apple Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) | [Developer download](https://developer.apple.com/download/all/?q=Game%20Porting%20Toolkit) for D3DMetal 4.0 beta 3 or newer, including libdxcompiler.dylib and the Wine libraries. D3DMetal 3.0 is too old. |
+| [Wine via CrossOver](https://www.codeweavers.com/crossover/download) | Rosetta fallback. Tested with CrossOver 26.3, Wine 11.0. Use a licensed install or trial. A suitable standalone Wine tree can also be selected with `--wine`. |
+| [Apple Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) | For x64 Wine without a suitable bundled toolkit. [Developer download](https://developer.apple.com/download/all/?q=Game%20Porting%20Toolkit) for D3DMetal 4.0 beta 3 or newer, including libdxcompiler.dylib and the Wine libraries. D3DMetal 3.0 is too old. |
 | [Xcode tools](https://developer.apple.com/xcode/resources/) | Run `xcode-select --install` for clang, the macOS SDK, Git and Python 3. |
 | [Homebrew](https://brew.sh/) | Standard Apple silicon installation under `/opt/homebrew`. The launcher offers to install missing [LLVM](https://formulae.brew.sh/formula/llvm), [lld](https://formulae.brew.sh/formula/lld), [MinGW-w64](https://formulae.brew.sh/formula/mingw-w64) and [rustup](https://formulae.brew.sh/formula/rustup). |
 | [Rust](https://rust-lang.org/tools/install/) | rustup installs the version pinned in [rust-toolchain.toml](rust-toolchain.toml), including `x86_64-pc-windows-gnullvm`. |
@@ -247,22 +271,19 @@ setting when reporting growth. Use `--once` for a single snapshot.
 
 ## CrossArch on Apple silicon
 
-On macOS 27 or later, **Start VODKA.command** and `./start-macos.sh` choose
-CrossArch automatically when the ARM64 Wine app is available. Initial
-[setup](#quick-start) still checks for Rosetta and an x64 Wine installation.
-CrossArch runs the same x64 game build through ARM64 Wine.
+Follow the [recommended setup](#quick-start) on macOS 27 or later.
+CrossArch runs the x64 game through ARM64 Wine. Use the signed ARM64 app
+ZIP linked above. The standalone tarball lacked the required entitlement
+on the test Mac.
 
-1. Download `MetalSharp-Wine-15.0-arm64.zip` from
-   [MetalSharp Wine v15.0](https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v15.0).
-   The signed app includes GPTK 4 beta 4. The standalone ARM tarball lacked
-   the required entitlement on the test Mac.
-2. Extract the intact `MetalSharp-Wine.app` into `target/macos/`. To keep
-   it elsewhere, set `VODKA_ARM_WINE` to the app path.
-3. On the main branch or in a source ZIP, double-click **Start VODKA.command**
-   or run `./start-macos.sh`. The launcher runs setup if the build or saved
-   configuration is missing. It checks CrossArch and GPU readback before
-   starting Series S at 720p upscaled to 1080p with VSync, hardware DXR,
-   MetalFX 2×, full prewarming and your regular story save.
+Both versions accept `VODKA_ARM_WINE` and `target/macos/MetalSharp-Wine.app`.
+The preview also finds `MetalSharp-Wine.app` beside the launcher. To use another folder, run
+`VODKA_ARM_WINE="/path/to/MetalSharp-Wine.app" ./start-macos.sh --play`.
+
+In the preview ZIP, the launcher builds with the bundled GPTK if the
+binary or saved configuration is missing. It checks CrossArch and GPU readback
+before starting Series S at 720p upscaled to 1080p with VSync, hardware DXR,
+MetalFX 2×, full prewarming and your regular story save.
 
 Use `./start-macos.sh --play` to require CrossArch. If the probe fails,
 the launch stops. Use `./start-macos.sh --quick-start` for Rosetta instead.
@@ -381,10 +402,11 @@ fingerprint from the public listing. This was a short connection test.
 Use the [CrossArch setup](#crossarch-on-apple-silicon) above first. Quit the
 game. The commands below use a separate launcher configuration, saves, Wine
 prefix and mods folder. Keep the `LARP_MACOS_HOME` setting on each launch.
-You may be asked to select the game and runtime again.
+Select your game folder again if prompted. On main, replace `--setup-crossarch`
+with `--setup` for the first command.
 
 ```sh
-LARP_MACOS_HOME="$HOME/.cache/vodka-macos-sixm" ./start-macos.sh --setup
+LARP_MACOS_HOME="$HOME/.cache/vodka-macos-sixm" ./start-macos.sh --setup-crossarch
 mkdir -p "$HOME/.cache/vodka-macos-sixm/translator-comparison/.play/crossarch/bin/mods"
 open "$HOME/.cache/vodka-macos-sixm/translator-comparison/.play/crossarch/bin/mods"
 ```
