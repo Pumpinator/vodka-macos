@@ -95,6 +95,12 @@ with the same environment variables.
 | `LARP_BARRIER_PRUNE=1` | Experiment with narrower outgoing graphics barriers, adjacent transition fusion and buffer-specific readback waits. Leave off if you see corruption or GPU faults. |
 | `LARP_MACOS_HDR_COMPOSITE=1` | Allow a combined HUD and scene draw on an active HDR10 output with 2× frame generation. Use `LARP_HDR=1` to request HDR. At 720p and 1080p the default compact mode can convert a compatible HUD once for both frames. |
 
+Keep barrier pruning off for regular play. In a CrossArch test with
+D3DMetal 4 beta 4, Metal 4, FSR 4 and 16× filtering, Metal reported GPU
+hangs during world loading with pruning enabled. A repeat with pruning
+disabled loaded without those errors. System load varied between runs,
+so the cause remains unconfirmed. Both runs had stalls during travel.
+
 Change one performance option at a time when comparing runs. The switches
 are forwarded for explicit play and its prewarm. Isolated translator probes
 and paired comparison runs ignore them.
