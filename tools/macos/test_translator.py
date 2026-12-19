@@ -125,6 +125,8 @@ class Comparison(unittest.TestCase):
                 LARP_AUDIO_TIMING="1", LARP_MACOS_STEREO="1", LARP_PIPELINE_WORKERS="6",
                 LARP_MACOS_FAST_WAIT="spin", LARP_MACOS_STREAMING="1", LARP_BARRIER_PRUNE="1",
                 LARP_MACOS_COMPOSITE="compact", LARP_MACOS_HDR_COMPOSITE="1", LARP_HDR="1",
+                LARP_MACOS_NATIVE_F16="1", LARP_MACOS_PAGE_READS="1",
+                LARP_MACOS_AUDIO_STEADY="1", LARP_MACOS_FG_COLOR_GUARD="1",
                 LARP_ANISOTROPY="16", LARP_PHOTO_DIR="/Volumes/Example/My Photos", LARP_RAIN_FIX="1",
             )
             with patch.dict(os.environ, overrides):

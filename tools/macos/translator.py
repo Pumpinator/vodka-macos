@@ -260,6 +260,8 @@ def main(argv=None):
                 "LARP_PHOTO_DIR", "LARP_ANISOTROPY", "LARP_BARRIER_PRUNE", "LARP_RAIN_FIX",
                 "LARP_MACOS_FAST_WAIT", "LARP_MACOS_STREAMING", "LARP_MACOS_COMPOSITE",
                 "LARP_HDR", "LARP_MACOS_HDR_COMPOSITE",
+                "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
+                "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD",
             ):
                 env[key] = value
         # Only explicit play uses normal progress. Wine and caches stay private.
