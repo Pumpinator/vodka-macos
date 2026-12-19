@@ -137,6 +137,10 @@ def main(argv=None):
                         help="request MetalSharp Wine's user-initiated thread QoS for both sides of a pair")
     parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
+    parser.add_argument("--fps", choices=("20", "30", "40", "60"),
+                        help="game frame-rate cap for --play (default 30)")
+    parser.add_argument("--borderless", action="store_true",
+                        help="start the --play window borderless fullscreen instead of windowed")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -150,6 +154,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
+    if (args.fps or args.borderless) and not args.play:
+        parser.error("--fps and --borderless require --play")
     fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play else {}
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")
@@ -204,6 +210,10 @@ def main(argv=None):
                          LARP_UPSCALER_SCALE=setup.SERIES_S_SCALES[args.output])
     if args.vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
+    if args.fps:
+        overrides["LARP_FRAME_RATE"] = args.fps
+    if args.borderless:
+        overrides["LARP_DISPLAY_MODE"] = "borderless"
     if launch:
         if not BINARY.is_file() or not saved.get("game"):
             raise ValueError("Run ./start-macos.sh --setup first to build the shared macdev binary.")

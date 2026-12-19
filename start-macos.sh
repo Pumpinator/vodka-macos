@@ -27,6 +27,8 @@ if [ "${1:-}" = --play ]; then
     output=1080p
     sync=--vsync
     mode=--play
+    fps=
+    borderless=
     option=
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -34,6 +36,18 @@ if [ "${1:-}" = --play ]; then
                 [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
                 if [ "$1" = --fsr4 ]; then export VODKA_FSR4="$2"; else export VODKA_FSR4_SRC="$2"; fi
                 shift 2
+                continue ;;
+            --fps)
+                [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+                case "$2" in
+                    20|30|40|60) fps=$2 ;;
+                    *) echo "Use --fps 20, 30, 40 or 60" >&2; exit 2 ;;
+                esac
+                shift 2
+                continue ;;
+            --borderless)
+                borderless=--borderless
+                shift
                 continue ;;
         esac
         if [ -n "$option" ]; then echo "Specify only one play option." >&2; exit 2; fi
@@ -43,7 +57,7 @@ if [ "${1:-}" = --play ]; then
             --selective) : ;;
             --no-vsync) sync= ;;
             --check|--probe) mode="$option" ;;
-            *) echo 'Use --play [--4k | --selective | --no-vsync | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
+            *) echo 'Use --play [--4k | --selective | --no-vsync | --borderless | --fps N | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
         esac
         shift
     done
@@ -58,6 +72,8 @@ if [ "${1:-}" = --play ]; then
            [ ! -f "${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/launcher.json" ]; then
             ./start-macos.sh --setup
         fi
+        if [ -n "$fps" ]; then set -- "$@" --fps "$fps"; fi
+        if [ -n "$borderless" ]; then set -- "$@" --borderless; fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then
             if [ "$option" != --selective ]; then set -- "$@" --prewarm; fi

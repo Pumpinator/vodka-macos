@@ -303,6 +303,8 @@ The value `crossarch` still forces the CrossArch preset. Remove
 | Test CrossArch, DXR and GPU readback without launching | `./start-macos.sh --play --probe` |
 | Play at 1080p with VSync and selective prewarming | `./start-macos.sh --play --selective` |
 | Play at 1080p without VSync | `./start-macos.sh --play --no-vsync` |
+| Play at 1080p in borderless fullscreen | `./start-macos.sh --play --borderless` |
+| Play at 1080p with a 40 FPS cap (20, 30, 40 or 60) | `./start-macos.sh --play --fps 40` |
 | Play at 4K with VSync and selective prewarming | `./start-macos.sh --play --4k` |
 
 The 1080p preset waits for shader preparation before starting the game.
