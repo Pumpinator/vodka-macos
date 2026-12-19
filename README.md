@@ -230,6 +230,9 @@ Try one change per launch and compare the same scene. The standard launcher
 accepts the diagnostic environment variables below. CrossArch isolates most
 overrides, so use the explicit commands shown for Rosetta diagnostics.
 
+- **Frame freezes or audio dropouts on CrossArch**. Run
+  `VODKA_HOST_PRESSURE=1 ./start-macos.sh --play` to capture memory and thermal
+  pressure alongside the play log. See the [report and opt-in experiments](docs/macos.md#experiments-for-frame-stalls-and-audio-dropouts).
 - **GPU stalls with MetalFX**. Try `D3DM_ENABLE_METALFX=0 ./start-macos.sh --quick-start`
   with no other graphics overrides. This selects the game's upscaler and
   disables frame generation. Turning off frame generation alone still lets

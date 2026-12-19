@@ -105,6 +105,75 @@ Change one performance option at a time when comparing runs. The switches
 are forwarded for explicit play and its prewarm. Isolated translator probes
 and paired comparison runs ignore them.
 
+#### Experiments for frame stalls and audio dropouts
+
+All options below default to off. Set one variable at a time in front of
+the play command. The CrossArch preset on main or in a ZIP uses
+`./start-macos.sh --play`. For a built development branch, use the longer
+command below. Keep the same save, route, output size, upscaler and frame
+generation settings when comparing runs.
+
+```sh
+VODKA_HOST_PRESSURE=1 ./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --prewarm
+```
+
+| Option | What to check |
+| --- | --- |
+| `LARP_MACOS_NATIVE_F16=1` | Try native half-precision arithmetic for eligible scalar and packed Metal shaders. Check skin, reflections, lighting and particles. Fused operations, NaNs and small values can differ. The separate `LARP_F16_NATIVE` switch controls conversion from 32-bit results. |
+| `LARP_MACOS_PAGE_READS=1` | Keep independent bounds checks for raw shader resource reads that may span a 64 KiB copy boundary. This can also split dynamic reads whose alignment cannot be proven, increasing GPU work. |
+| `LARP_MACOS_AUDIO_STEADY=1` | If Wine wakes a spatial audio writer with a full buffer, retry at 1 ms intervals for up to 40 ms. Other failures return immediately. Look for `macOS spatial audio buffer recovery` and compare recovered and expired counts. |
+| `LARP_MACOS_FG_COLOR_GUARD=1` | Reduce midpoint color trails with the two neighboring real frames before drawing the HUD. Requires MetalFX 2× frame generation, a compatible 8-bit SDR pair and a single HUD in the combined presentation pass. The older `LARP_METALFX_FG_GUARD=1` compute path takes precedence. |
+| `VODKA_HOST_PRESSURE=1` | Sample thermal pressure, memory pressure, compressed memory and swap counters once a second during explicit translator play. Does not run in probes, paired comparisons or offline prewarm. |
+
+The shader source update changes the translation fingerprint. The first
+two switches also select distinct cache keys. Prewarm each configuration
+and repeat a warm launch before measuring it. Keep the draw history.
+The audio and frame generation switches do not change title shader keys.
+
+The host sampler writes `play-….host.jsonl` beside the log printed by the
+launcher. Keep both files together. Run the following with the printed log
+path and a UTC time inside gameplay.
+
+```sh
+python3 tools/macos/hitch_report.py "$log" --start "$utc" --seconds 60
+```
+
+The report shows peaks in the selected window. For each of the five
+longest logged hitches, it shows the thermal and memory levels at the
+end of the enclosing sample interval and swap deltas in MiB. Intervals
+longer than two seconds are excluded from that comparison. Thermal levels
+start at 0 (nominal), with 2 indicating heavy pressure. Memory pressure
+uses 1 for normal, 2 for warning and 4 for critical. Compressed memory is
+in bytes. Missing readings stay unknown. These readings cover the entire
+Mac and cannot identify which process caused a stall.
+
+**Wine address queue backoff for runtime builders.** A low-priority Wine
+thread holding an address queue lock can be starved by higher-priority
+waiters. The optional [source patch](../tools/macos/patches/ntdll-wait-backoff.patch)
+limits active spinning, then lets waiting threads sleep. Use a separate
+[MetalSharp v15.0 source checkout](https://github.com/metalsharp/MetalSharp-Wine/blob/v15.0/docs/BUILDING.md)
+with its pinned Wine submodule. Before building and signing that runtime,
+run these commands from VODKA with `WINE_SOURCE` set to its `src/wine`.
+
+```sh
+tools/macos/prepare-wine-backoff.sh --check "$WINE_SOURCE"
+tools/macos/prepare-wine-backoff.sh --apply "$WINE_SOURCE"
+```
+
+After building, point `VODKA_ARM_WINE` at the separate app and run
+`./start-macos.sh --play --probe` on main before using it. Omit the
+override to use the original app. The helper changes only the specified
+source. It does not replace an installed DLL. A wineserver-only build
+cannot change this code in ntdll.
+
+These experiments draw on [WinMac’s shader work](https://github.com/sahib453/WinMac/commit/63ebb66),
+[Wine queue patch](https://github.com/sahib453/WinMac/pull/326),
+[thermal monitor](https://github.com/sahib453/WinMac/commit/71fd842) and
+[memory report](https://github.com/sahib453/WinMac/pull/320), the MacBox
+[page-boundary fix](https://github.com/srt54558/macbox-gdk/commit/1ccdf8a)
+and [presentation guard](https://github.com/srt54558/macbox-gdk/pull/357),
+and [Candice’s spatial audio recovery](https://codeberg.org/nnmrts/candice/commit/cb5d1b9dd9182d9ce41c8a04030526af03a0ca3e).
+
 #### Experimental FSR 4
 
 MetalFX is the default Mac upscaler. To add FSR 4 to the in-game menu,
