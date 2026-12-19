@@ -553,10 +553,27 @@ pub(super) fn overlap_loading() -> bool {
         && std::env::var("LARP_MACOS_OVERLAP_PREWARM").as_deref() != Ok("0")
 }
 
+pub(super) fn balanced_replay() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_MACOS_HITCH_REPLAY").as_deref() == Ok("balanced"))
+        && crate::console::current() == crate::console::Console::SeriesS
+}
+
 fn extended_loading() -> bool {
     static EXTENDED: OnceLock<bool> = OnceLock::new();
     *EXTENDED.get_or_init(|| overlap_loading()
         && std::env::var("LARP_MACOS_OVERLAP_PREWARM").as_deref() == Ok("extended"))
+}
+
+// A frame can stall on multiple 50–499 ms waits. Only the half-second
+// single-target history may teach the predictor unseen shader variants.
+pub(super) fn hitch_kind(waited: Duration, targets: u32, balanced: bool) -> Option<super::super::created::Hitch> {
+    use super::super::created::Hitch;
+    match targets {
+        1 if waited >= Duration::from_millis(500) => Some(Hitch::Major),
+        1 | 3 if balanced && waited >= Duration::from_millis(50) => Some(Hitch::Slow),
+        _ => None,
+    }
 }
 
 pub(super) fn start_loading_tail() {
@@ -903,6 +920,20 @@ mod tests {
         }
         assert_eq!(predictor.states.len(), MAX_CACHED_STATES);
         assert_eq!(predictor.state_hint(first), expected);
+    }
+
+    #[test]
+    fn balanced_replay_keeps_short_waits_out_of_variant_prediction() {
+        use crate::pipeline::created::Hitch;
+        let ms = Duration::from_millis;
+        assert_eq!(hitch_kind(ms(49), 1, true), None);
+        assert_eq!(hitch_kind(ms(50), 1, true), Some(Hitch::Slow));
+        assert_eq!(hitch_kind(ms(424), 1, false), None);
+        assert_eq!(hitch_kind(ms(500), 1, false), Some(Hitch::Major));
+        assert_eq!(hitch_kind(ms(500), 1, true), Some(Hitch::Major));
+        assert_eq!(hitch_kind(ms(1307), 3, false), None);
+        assert_eq!(hitch_kind(ms(1307), 3, true), Some(Hitch::Slow));
+        assert_eq!(hitch_kind(ms(1307), 6, true), None);
     }
 
     #[test]

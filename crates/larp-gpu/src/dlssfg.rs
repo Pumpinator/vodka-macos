@@ -2277,11 +2277,14 @@ pub(crate) fn present(
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
+    let mut hitch_reset = false;
     let step = if on_macos() {
         // Only filter the scheduling estimate. The interpolator needs the
         // actual simulation step even on a frame that waited for shaders.
         if let Some(last) = p.last.replace(now) {
             let step = now.duration_since(last);
+            hitch_reset = generator == Generator::Dlss && each == 1
+                && pacing::severe_gap(p.interval, step) && pacing::reset_on_gap();
             p.interval = pacing::estimate(p.interval, p.step, step, pacing::enabled());
             p.step = step;
         }
@@ -2369,7 +2372,12 @@ pub(crate) fn present(
         motion && history.as_ref().is_some_and(|h| !h.alternate)
     };
     let current = pictures.color(alternate);
-    let reset = seed_guard || p.anew || inputs.reset || previous.is_none()
+    // Reuse the reset path to seed history with this real frame, without
+    // showing a stale midpoint or holding the real frame for half a step.
+    if hitch_reset {
+        tracing::debug!(?step, "macOS 2x: resetting interpolation after a long frame");
+    }
+    let reset = hitch_reset || seed_guard || p.anew || inputs.reset || previous.is_none()
         || (motion && history.as_ref().is_none_or(|h| h.copies.made_for != inputs.copies.made_for))
         || p.feature.as_ref().is_none_or(|f| f.made_for != wanted);
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);

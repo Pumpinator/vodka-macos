@@ -12,10 +12,11 @@ pub(super) struct Recovered {
 
 pub(super) fn start(workers: usize, mut hitches: HashSet<String>) -> Option<Receiver<Recovered>> {
     let six_targets = std::env::var("LARP_MACOS_CACHED_DRAWS").as_deref() == Ok("1");
-    if std::env::var("LARP_MACOS_HITCH_REPLAY").as_deref() != Ok("1") {
+    let balanced = balanced_replay();
+    if !balanced && std::env::var("LARP_MACOS_HITCH_REPLAY").as_deref() != Ok("1") {
         hitches.clear();
     }
-    if workers == 0 || (!six_targets && hitches.is_empty()) {
+    if workers == 0 || (!six_targets && !balanced && hitches.is_empty()) {
         return None;
     }
     let missing: HashSet<_> = {
@@ -47,7 +48,12 @@ pub(super) fn start(workers: usize, mut hitches: HashSet<String>) -> Option<Rece
                     || LOADING_TAIL.get().is_some()
                     || crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed)
             };
-            let draws = recover(missing, workers.min(24) * 8, &hitches, six_targets, stop);
+            // Read optional hints here so the title never waits for another file.
+            let slow = if balanced { created::slow_draws() } else { HashSet::new() };
+            if !six_targets && hitches.is_empty() && slow.is_empty() {
+                return;
+            }
+            let draws = recover(missing, workers.min(24) * 8, &hitches, &slow, six_targets, stop);
             if !stop() {
                 let _ = tx.send(draws);
             }
@@ -69,10 +75,12 @@ fn recover(
     mut missing: HashSet<String>,
     limit: usize,
     hitches: &HashSet<String>,
+    slow: &HashSet<String>,
     six_targets: bool,
     stop: impl Fn() -> bool,
 ) -> Recovered {
     let mut stalled = VecDeque::new();
+    let mut measured = VecDeque::new();
     let mut recent = VecDeque::new();
     let mut companions = VecDeque::new();
     let mut last_was_recent = false;
@@ -105,6 +113,9 @@ fn recover(
             // behind recorded stalls, never ahead of them.
             let bucket = match state.targets.NumRenderTargets {
                 1 if hitches.contains(&key) => &mut stalled,
+                // Three-target materials can freeze on first use. Never infer
+                // a multi-target permutation from a shader family or neighbor.
+                1 | 3 if slow.contains(&key) => &mut measured,
                 1 if !hitches.is_empty() => {
                     last_was_recent = true;
                     &mut recent
@@ -121,8 +132,9 @@ fn recover(
     drop(states);
     // Spend at most two of eight recovery slots per worker on disk
     // priority. Leave the rest for live pairs and optional six-target draws.
-    companions.extend(recent);
-    let mut selected = prioritize(stalled, companions, limit / 8);
+    measured.extend(companions);
+    measured.extend(recent);
+    let mut selected = prioritize(stalled, measured, limit / 8);
     selected.extend(records.into_iter().take(limit - selected.len()));
     let records = selected;
     let wanted = records
@@ -145,7 +157,7 @@ fn recover(
         if shaders[0].stage != "mesh" || shaders[1].stage != "pixel" {
             continue;
         }
-        let priority = single_target(&state);
+        let priority = matches!(state.targets.NumRenderTargets, 1 | 3);
         let p = Pending::new(shaders, Some(state));
         if p.key() == key && eligible(&p) {
             if priority {
@@ -182,7 +194,8 @@ mod tests {
         let expected = std::env::var("VODKA_REPLAY_EXPECT").unwrap();
         let history = created::drawn();
         let start = Instant::now();
-        let draws = recover(history.clone(), 120, &hitches, false, || false);
+        let slow = created::slow_draws();
+        let draws = recover(history.clone(), 120, &hitches, &slow, false, || false);
         let keys: Vec<_> = draws.priority.iter().map(Pending::key).collect();
         println!("priority={keys:?} ms={}", start.elapsed().as_millis());
         assert!(draws.spare.is_empty());
@@ -193,7 +206,42 @@ mod tests {
         for key in expected.split(',') {
             assert!(keys.contains(&key), "missing {key}");
         }
-        assert!(recover(history, 120, &hitches, false, || true).priority.is_empty());
+        assert!(recover(history, 120, &hitches, &slow, false, || true).priority.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a cloned cache with prior single and three-target draws"]
+    fn balanced_replay_requires_exact_drawn_keys() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VODKA_REPLAY_DIR").unwrap());
+        crate::pipeline::blobs::use_pipeline_cache(dir);
+        let history = created::drawn();
+        let mut states = created::ReplayStates::default();
+        let mut matches = HashMap::new();
+        created::visit(|record| {
+            if !matches!(record.shaders.as_slice(), [("mesh", _), ("pixel", _)]) {
+                return true;
+            }
+            let key = states.key(&record);
+            if history.contains(&key)
+                && let Some(g) = record.graphics()
+                && g.is_depth_tested_geometry()
+                && matches!(g.targets.NumRenderTargets, 1 | 3)
+            {
+                matches.entry(g.targets.NumRenderTargets).or_insert(key);
+            }
+            matches.len() < 2
+        });
+        let slow = HashSet::from([matches[&1].clone(), matches[&3].clone()]);
+        let empty = HashSet::new();
+        let draws = recover(history.clone(), 120, &empty, &slow, false, || false);
+        let keys: HashSet<_> = draws.priority.iter().map(|p| p.key().to_owned()).collect();
+        assert_eq!(keys, slow);
+        assert!(draws.spare.is_empty());
+        let mut missing = history;
+        missing.remove(&matches[&3]);
+        let next = recover(missing, 120, &empty, &slow, false, || false);
+        assert_eq!(next.priority.len(), 1);
+        assert_eq!(next.priority[0].key(), matches[&1]);
     }
 
     #[test]
@@ -212,7 +260,7 @@ mod tests {
         }
         assert!(!missing.is_empty());
         let start = Instant::now();
-        let draws = recover(missing.clone(), 128, &HashSet::new(), true, || false).spare;
+        let draws = recover(missing.clone(), 128, &HashSet::new(), &HashSet::new(), true, || false).spare;
         let keys: HashSet<_> = draws.iter().map(Pending::key).collect();
         println!(
             "known={} recovered={keys:?} ms={}",
@@ -221,6 +269,6 @@ mod tests {
         );
         assert_eq!(keys, expected.split(',').collect());
         assert_eq!(keys.len(), draws.len());
-        assert!(recover(missing, 128, &HashSet::new(), true, || true).spare.is_empty());
+        assert!(recover(missing, 128, &HashSet::new(), &HashSet::new(), true, || true).spare.is_empty());
     }
 }

@@ -9,6 +9,18 @@ pub(super) fn enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("LARP_MACOS_PACING").as_deref() != Ok("0"))
 }
 
+/// A long shader wait leaves no useful midpoint between the old scene
+/// and the next real picture. Compare against the pre-stall estimate so
+/// this same outlier cannot raise its own cutoff (MetalWatch v3.10).
+pub(super) fn severe_gap(interval: Duration, step: Duration) -> bool {
+    step > Duration::from_millis(80) && step > interval.saturating_mul(2)
+}
+
+pub(super) fn reset_on_gap() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_MACOS_FG_HITCH_RESET").as_deref() == Ok("1"))
+}
+
 /// An opt-in minimum display time per picture for slow 2x MVFG pairs.
 /// Keep the decision fixed for the pair, including a late real picture.
 #[derive(Default)]
@@ -197,6 +209,19 @@ mod tests {
         assert!(!r.active);
         r.update(Instant::now(), ms(52), || panic!());
         assert!(!r.active);
+    }
+
+    #[test]
+    fn severe_gap_requires_both_thresholds_and_recovers_on_the_next_frame() {
+        assert!(!severe_gap(ms(30), ms(80)));
+        assert!(severe_gap(ms(30), ms(81)));
+        assert!(!severe_gap(ms(55), ms(110)));
+        assert!(severe_gap(ms(55), ms(111)));
+        assert!(!severe_gap(ms(90), ms(95)));
+        let stall = ms(1558);
+        assert!(severe_gap(ms(55), stall));
+        let next = estimate(ms(55), ms(55), stall, true);
+        assert!(!severe_gap(next, ms(55)));
     }
 
     #[test]

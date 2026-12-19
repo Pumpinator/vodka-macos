@@ -1221,12 +1221,13 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         // A window close can bypass the title's final cache save. Preserve
         // the exact key already recorded by ready() for the next launch.
         if larp_core::host::on_macos() && !p.computes() && !p.lasting() && !bulk_building() {
-            if waited >= Duration::from_millis(500)
-                && p.base.is_none()
-                && p.graphics.as_deref().is_some_and(adaptive::single_target)
+            if p.base.is_none()
+                && let Some(g) = p.graphics.as_deref()
+                && g.is_depth_tested_geometry()
                 && matches!(p.made.get(), Some(Some(_)))
+                && let Some(kind) = adaptive::hitch_kind(waited, g.targets.NumRenderTargets, adaptive::balanced_replay())
             {
-                super::created::note_hitch(p.key());
+                super::created::note_hitch(p.key(), kind);
             }
             super::blobs::note_slow_draw();
         }

@@ -66,6 +66,8 @@ const DRAWN_FILE: &str = "drawn-pipelines.txt";
 /// Subset of actual draws that blocked a frame for at least half a second.
 /// Used only to rank predictions. This list never establishes a cache hit.
 const HITCH_FILE: &str = "macos-hitch-pipelines.txt";
+/// Keep shorter waits and three-target draws out of the default variant predictor.
+const SLOW_FILE: &str = "macos-slow-draws.txt";
 
 /// The stages a record names, by their number in it.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
@@ -164,6 +166,7 @@ struct Noted {
     drawn: HashSet<String>,
     fresh_drawn: Vec<String>,
     fresh_hitches: HashSet<String>,
+    fresh_slow: HashSet<String>,
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
@@ -215,11 +218,27 @@ pub(crate) fn note_drawn(key: &str) {
 
 /// Multiple recording threads can wait on the same first use. Only the
 /// existing cache writer touches the file.
-pub(super) fn note_hitch(key: &str) {
+pub(super) fn note_hitch(key: &str, kind: Hitch) {
     if super::blobs::dir().is_some() {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-        noted.get_or_insert_with(Noted::default).fresh_hitches.insert(key.to_owned());
+        let noted = noted.get_or_insert_with(Noted::default);
+        let keys = match kind {
+            Hitch::Major => &mut noted.fresh_hitches,
+            Hitch::Slow => &mut noted.fresh_slow,
+        };
+        keys.insert(key.to_owned());
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hitch {
+    Major,
+    Slow,
+}
+
+pub(super) fn slow_draws() -> HashSet<String> {
+    let Some(dir) = super::blobs::dir() else { return HashSet::new() };
+    read_keys(&dir.join(SLOW_FILE))
 }
 
 pub(super) fn hitches() -> HashSet<String> {
@@ -239,6 +258,7 @@ pub(crate) fn waiting() -> bool {
                 || !n.fresh_quads.is_empty()
                 || !n.fresh_drawn.is_empty()
                 || !n.fresh_hitches.is_empty()
+                || !n.fresh_slow.is_empty()
         })
 }
 
@@ -453,7 +473,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             Err(e) => return Some(Err(e)),
         },
     };
-    let (fresh, fresh_shaders, fresh_quads, fresh_drawn, fresh_hitches) = {
+    let (fresh, fresh_shaders, fresh_quads, fresh_drawn, fresh_hitches, fresh_slow) = {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
         let noted = noted.as_mut()?;
         (
@@ -462,10 +482,11 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             std::mem::take(&mut noted.fresh_quads),
             std::mem::take(&mut noted.fresh_drawn),
             std::mem::take(&mut noted.fresh_hitches),
+            std::mem::take(&mut noted.fresh_slow),
         )
     };
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty()
-        && fresh_drawn.is_empty() && fresh_hitches.is_empty()
+        && fresh_drawn.is_empty() && fresh_hitches.is_empty() && fresh_slow.is_empty()
     {
         return None;
     }
@@ -480,6 +501,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             noted.fresh_quads.extend(new_quads);
             noted.fresh_drawn.extend(new_drawn);
             noted.fresh_hitches.extend(fresh_hitches.iter().cloned());
+            noted.fresh_slow.extend(fresh_slow.iter().cloned());
         }
     };
     if !new_shaders.is_empty() {
@@ -524,11 +546,11 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             }
         }
     }
-    if !fresh_hitches.is_empty()
-        && let Err(e) = append_hitches(&dir.join(HITCH_FILE), &fresh_hitches)
-    {
-        put_back(Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        return Some(Err(e));
+    for (file, keys) in [(HITCH_FILE, &fresh_hitches), (SLOW_FILE, &fresh_slow)] {
+        if !keys.is_empty() && let Err(e) = append_hitches(&dir.join(file), keys) {
+            put_back(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            return Some(Err(e));
+        }
     }
     Some(Ok((count, disk.keys.len())))
 }

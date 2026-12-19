@@ -123,6 +123,8 @@ VODKA_HOST_PRESSURE=1 ./start-macos.sh --compare-runtime crossarch --thread-qos 
 | `LARP_MACOS_PAGE_READS=1` | Keep independent bounds checks for raw shader resource reads that may span a 64 KiB copy boundary. This can also split dynamic reads whose alignment cannot be proven, increasing GPU work. |
 | `LARP_MACOS_AUDIO_STEADY=1` | If Wine wakes a spatial audio writer with a full buffer, retry at 1 ms intervals for up to 40 ms. Other failures return immediately. Look for `macOS spatial audio buffer recovery` and compare recovered and expired counts. |
 | `LARP_MACOS_FG_COLOR_GUARD=1` | Reduce midpoint color trails with the two neighboring real frames before drawing the HUD. Requires MetalFX 2× frame generation, a compatible 8-bit SDR pair and a single HUD in the combined presentation pass. The older `LARP_METALFX_FG_GUARD=1` compute path takes precedence. |
+| `LARP_MACOS_FG_HITCH_RESET=1` | After a severe gap, show the current real frame immediately and restart interpolation from it. Check the first moving frame after streaming a new area. |
+| `LARP_MACOS_HITCH_REPLAY=balanced` | Record successful depth-tested waits of at least 50 ms on Series S. Use extended quick start (omit `--prewarm`) on the next launch to replay exact prior draws. |
 | `VODKA_HOST_PRESSURE=1` | Sample thermal pressure, memory pressure, compressed memory and swap counters once a second during explicit translator play. Does not run in probes, paired comparisons or offline prewarm. |
 
 The shader source update changes the translation fingerprint. The first
@@ -482,6 +484,15 @@ Every 120 complete generated–real–generated sequences, the log reports
 real Present returned from the midpoint of the two generated returns, in
 microseconds. Lower values indicate more even spacing. A stall can still
 delay the next game frame and raise the measured error.
+
+The opt-in `LARP_MACOS_FG_HITCH_RESET=1` adapts
+[MetalWatch's hitch rule](https://metalwatch-vi.github.io/playbook/#pat-hash-8lane-audio-adaptive-and-display-pacing)
+to VODKA's Mac 2× presenter. A gap must exceed both 80 ms and twice
+the preceding interval estimate. MetalFX or its motion fallback seeds
+history with the new real frame and skips that midpoint and its pacing
+delay. The next normal pair can resume immediately. This avoids showing
+stale motion after a stall. It cannot shorten the original compile wait.
+The upscaler, render resolution and shader cache identity stay unchanged.
 
 `LARP_LAZY_PIPELINES=1` defers unused graphics pipelines. Cold runs can
 stutter when new materials first appear.
@@ -1467,6 +1478,19 @@ up to 64 additional predictions per loading worker.
   skipped. With `LARP_MACOS_TRACE_REPLAY=1`, check the full keys and
   `ready` at the end of queue admission. A pending pipeline can still
   finish before first use, so compare gameplay draw waits too.
+
+  The alternative `LARP_MACOS_HITCH_REPLAY=balanced` adapts
+  [MetalWatch's balanced prewarm](https://metalwatch-vi.github.io/playbook/#pat-msc-serial-and-balanced-prewarm)
+  to Series S. The cache writer stores successful single-target waits of
+  50–499 ms and three-target waits of at least 50 ms in
+  `macos-slow-draws.txt`. Longer single-target waits stay in the original
+  hitch file. Only balanced mode reads the extra file. On the next
+  extended quick start, its exact previously drawn mesh and pixel pairs
+  take priority over inferred neighbors in the same two slots per worker.
+  These hints never authorize unseen variants. Full prewarm can record
+  hints but does not run the quick-start reader. For a repeatable check,
+  run the same route twice with the same cache and compare first-use
+  stalls against the keys logged with `LARP_MACOS_TRACE_REPLAY=1`.
 
   Before speculative streaming work, the loader prioritizes up to eight
   recovered depth-tested pipelines per loading worker. The streaming
