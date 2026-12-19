@@ -158,6 +158,7 @@ impl TranslationProfile {
 
 pub(crate) struct HostPolicy {
     pub translator: TranslatorPolicy,
+    recording: RecordingPolicy,
     pub translation_supported: bool,
     pub vendor: Vendor,
     pub device_id: u32,
@@ -223,6 +224,7 @@ impl HostPolicy {
         };
         Self {
             translator: TranslatorPolicy::resolve(wine, amd && !wine, family, &read),
+            recording: RecordingPolicy::default(),
             translation_supported: match vendor {
                 Vendor::Nvidia => name.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("RTX")),
                 Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4),
@@ -308,6 +310,9 @@ impl HostPolicy {
             (self.compact_prebuilt_rt, "compact-prebuilt-rt"),
             (self.keep_updatable_rt_whole, "whole-updatable-rt"),
             (self.order_rt_position_copies, "order-position-copies"),
+            (self.recording.rtas_copy_barrier, "rtas-copy-barrier"),
+            (self.recording.view_age == ViewAge::Held, "view-age"),
+            (self.recording.view_age == ViewAge::Counted, "view-age-counts"),
             (self.bvh_fences, "bvh-fences"),
             (emit::heap_first_lane_enabled(), "heap-first-lane"),
             (emit::coherent_views_enabled(), "coherent-views"),
@@ -439,6 +444,12 @@ pub(crate) fn init(
         });
         // The Mac build ships both portable and wide replacement shaders.
         policy.probe_large_heap |= metal;
+        policy.recording = RecordingPolicy::resolve(
+            policy.translator.wine,
+            metal,
+            std::env::var("LARP_VIEW_AGE").ok().as_deref(),
+            std::env::var("LARP_RTAS_COPY_BARRIER").ok().as_deref(),
+        );
         publish_translator_facts(&policy, wave, None);
         policy.bvh_fences = emit::bvh_fences_enabled();
         policy.log();
@@ -464,6 +475,60 @@ fn new_tiles_after_copies(amd: bool, setting: Option<&str>) -> bool {
 // require the portable layout (PR #204).
 fn probe_large_heap(wine: bool, amd: bool, uncapped: Option<&str>) -> bool {
     !wine && (!amd || uncapped.is_some_and(|v| v.trim() == "1"))
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ViewAge {
+    #[default]
+    Unwatched,
+    /// Explicitly disabling LARP_VIEW_AGE counts young views without holding slots.
+    Counted,
+    /// Prepare views ahead of time and hold slots until older submissions finish.
+    Held,
+}
+
+fn recording_switch(name: &str, value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        "" => None,
+        word => {
+            tracing::warn!(name, value = word, "unknown switch word, using the platform default");
+            None
+        }
+    }
+}
+
+// skuza-oss/vodka 9010af46 and acfd47a1 target vkd3d-proton's copy
+// stage and image-view cache. D3DMetal also runs under Wine, but has
+// different synchronization and view caching. Opt in separately on Mac.
+#[derive(Default)]
+struct RecordingPolicy {
+    view_age: ViewAge,
+    rtas_copy_barrier: bool,
+}
+
+impl RecordingPolicy {
+    fn resolve(wine: bool, metal: bool, views: Option<&str>, copies: Option<&str>) -> Self {
+        let enabled = wine && !metal;
+        let view_age = match recording_switch("LARP_VIEW_AGE", views) {
+            Some(false) => ViewAge::Counted,
+            Some(true) => ViewAge::Held,
+            None if enabled => ViewAge::Held,
+            None => ViewAge::Unwatched,
+        };
+        let rtas_copy_barrier = recording_switch("LARP_RTAS_COPY_BARRIER", copies).unwrap_or(enabled);
+        Self { view_age, rtas_copy_barrier }
+    }
+}
+
+// Pre-device callers see the inert fallback without probing or caching Wine.
+pub(crate) fn view_age_mode() -> ViewAge {
+    policy().recording.view_age
+}
+
+pub(crate) fn rtas_copy_barrier() -> bool {
+    policy().recording.rtas_copy_barrier
 }
 
 fn compiler_guard(amd: bool, wine: bool, value: Option<&str>) -> bool {
@@ -538,6 +603,33 @@ mod tests {
         assert!(!drop_unbuilt_for(true, Some(" OFF ")));
         assert!(drop_unbuilt_for(false, Some("1")));
         assert!(!drop_unbuilt_for(false, Some("invalid")));
+    }
+
+    #[test]
+    fn recording_switches_default_to_non_mac_wine_and_accept_overrides() {
+        for (wine, metal, enabled) in [(false, false, false), (true, false, true), (true, true, false)] {
+            for value in [None, Some(""), Some("unknown")] {
+                let p = RecordingPolicy::resolve(wine, metal, value, value);
+                assert_eq!(p.rtas_copy_barrier, enabled);
+                assert_eq!(p.view_age, if enabled { ViewAge::Held } else { ViewAge::Unwatched });
+            }
+            for off in ["0", "off", "false", "no", " OFF ", "0 "] {
+                let p = RecordingPolicy::resolve(wine, metal, Some(off), Some(off));
+                assert!(!p.rtas_copy_barrier);
+                assert_eq!(p.view_age, ViewAge::Counted);
+            }
+            for on in ["1", "on", "true", "yes", " Yes ", " on"] {
+                let p = RecordingPolicy::resolve(wine, metal, Some(on), Some(on));
+                assert!(p.rtas_copy_barrier);
+                assert_eq!(p.view_age, ViewAge::Held);
+            }
+        }
+        let views = RecordingPolicy::resolve(true, true, Some("1"), None);
+        assert_eq!(views.view_age, ViewAge::Held);
+        assert!(!views.rtas_copy_barrier);
+        let copies = RecordingPolicy::resolve(true, true, None, Some("1"));
+        assert_eq!(copies.view_age, ViewAge::Unwatched);
+        assert!(copies.rtas_copy_barrier);
     }
 
     #[test]

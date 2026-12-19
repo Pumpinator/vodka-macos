@@ -2931,7 +2931,7 @@ impl HostHeap {
                 // so a mip handle's exchange or a release after the
                 // judgement finds the slot and acts on it once this making
                 // lets the lock go.
-                let event = make_event_found(at, found.take(), batch.and_then(|b| b.cache.as_mut()));
+                let event = make_event_found(at, found.take(), true, batch.and_then(|b| b.cache.as_mut()));
                 match (&event, making) {
                     // No entry for it yet: the slot reads null and is not
                     // counted made, so the record's event, which writes
@@ -4903,7 +4903,7 @@ fn make_event(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, std::sync::Arc<crate::texevents::Hosted>, u8)> {
-    make_event_found(at, crate::texevents::lookup(view), None)
+    make_event_found(at, crate::texevents::lookup(view), false, None)
 }
 
 // A translator can rewrite a title shadow slot as soon as its made lock
@@ -4995,11 +4995,12 @@ fn write_batch_srv(
 }
 
 /// [`make_event`] of what the registry had for the view when it was read
-/// (`crate::texevents` `lookup`; a title slot's making: what
+/// (`crate::texevents` `lookup`; a title slot's making, `judged`: what
 /// `crate::texevents::hold` judged).
 fn make_event_found(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     found: Result<(std::sync::Arc<crate::texevents::Hosted>, [u32; 10]), crate::texevents::Miss>,
+    judged: bool,
     cache: Option<&mut SrvCache>,
 ) -> Option<(Kept, std::sync::Arc<crate::texevents::Hosted>, u8)> {
     let host = host()?;
@@ -5037,14 +5038,11 @@ fn make_event_found(
         crate::residency::settle(texture);
     };
     let create = |cpu| {
-        let mut desc = srv_desc(&words);
-        // SAFETY: the hosted texture stays live through descriptor construction.
-        let shape = unsafe { texture.GetDesc() };
-        if !fits(&shape, Some(&mut desc.Format), false, &[]) || !in_texture_desc(&shape, &view_words(&desc), 4, false) {
+        let Some(desc) = event_srv(texture, &words) else {
             #[cfg(feature = "diagnostics")]
             crate::nullviews::made(crate::nullviews::REFUSED);
             return None;
-        }
+        };
         prepare();
         // SAFETY: a live texture and a slot of our heap.
         unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), cpu) };
@@ -5069,9 +5067,72 @@ fn make_event_found(
     } else {
         create(at)?
     };
+    // Count the installed slot once, including a cached descriptor copy.
+    if crate::texevents::view_age_watched() {
+        hosted.view_written(&words, judged, crate::host::started(), crate::host::finished());
+    }
     crate::shows::wrote(at, Some(texture), "as a view of a placed texture");
     Some((Some(texture.clone()), hosted, shape))
 }
+
+/// Preview and publication must accept exactly the same views and fix up
+/// the format identically. A refusal is safe to publish as a null slot.
+fn event_srv(texture: &ID3D12Resource, words: &[u32; 10]) -> Option<D3D12_SHADER_RESOURCE_VIEW_DESC> {
+    let mut desc = srv_desc(words);
+    // SAFETY: the hosted texture stays live through descriptor construction.
+    let shape = unsafe { texture.GetDesc() };
+    (fits(&shape, Some(&mut desc.Format), false, &[]) && in_texture_desc(&shape, &view_words(&desc), 4, false))
+        .then_some(desc)
+}
+
+/// Prime vkd3d-proton's per-resource view cache without publishing a title
+/// descriptor. No registry guard survives the lookup. Never wait for texture
+/// creation here: the reader or a later drain will retry a missing view.
+pub(crate) fn preview(hosted: &crate::texevents::Hosted, words: &[u32; 10]) {
+    use crate::texevents::ViewNote;
+    if matches!(hosted.view_note(words), Some(ViewNote::Made(_))) {
+        return;
+    }
+    let Some(texture) = hosted.made() else {
+        if hosted.unmade() {
+            hosted.view_noted(words, ViewNote::NoView);
+        }
+        return;
+    };
+    let Some(desc) = event_srv(texture, words) else {
+        hosted.view_noted(words, ViewNote::NoView);
+        return;
+    };
+    let Some(host) = host() else { return };
+    // Private CPU slot per recording thread. Take it out during the call so
+    // reentry cannot write the same descriptor. No shared scratch lock.
+    thread_local! {
+        static SCRATCH: std::cell::Cell<Option<ID3D12DescriptorHeap>> = const { std::cell::Cell::new(None) };
+    }
+    SCRATCH.with(|scratch| {
+        let heap = scratch.take().or_else(|| {
+            // SAFETY: one CPU-only descriptor, never bound by a command list.
+            unsafe {
+                host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: 1,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                    NodeMask: 0,
+                }).ok()
+            }
+        });
+        let Some(heap) = heap else { return };
+        // SAFETY: a live resource and the thread's exclusive scratch slot.
+        unsafe {
+            host.device.CreateShaderResourceView(texture, Some(&desc), heap.GetCPUDescriptorHandleForHeapStart());
+        }
+        hosted.view_noted(words, ViewNote::Made(crate::host::started()));
+        scratch.set(Some(heap));
+        PREVIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+pub(crate) static PREVIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A shader view of a texture the title placed in memory itself, as a view
 /// of the resource made for that memory (on first use); one in another
