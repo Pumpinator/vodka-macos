@@ -36,6 +36,7 @@ pub const LATER_SWITCHES: &[&str] = &[
     "LARP_AMD_FAST_FP",
     "LARP_KILLS_GO_ON",
     "LARP_SHADER_PROFILES",
+    "LARP_MACOS_PAGE_READS",
     "LARP_SUN_TILE_PACK",
     "LARP_WATER_TAPS",
 ];

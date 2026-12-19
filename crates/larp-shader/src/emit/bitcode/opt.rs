@@ -54,6 +54,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 mod metal_interpolation;
+mod metal_pages;
 
 use super::{
     Attr, Bin, Cast, Const, Func, FxHashMap, FxHasher, Inst, MdDef, Module, Op, Term, Ty, TypeDef,
@@ -2326,6 +2327,10 @@ impl Module {
             // Folding can remove the last call to an intrinsic. Its unused
             // declaration is invalid even when instruction DCE is disabled.
             self.drop_unused_functions();
+        }
+        // Run after both widening passes, including when only WIDE is selected.
+        if crate::emit::host_metal() && metal_pages::enabled() {
+            self.guard_metal_page_reads();
         }
     }
 
