@@ -930,6 +930,62 @@ fn worker_threads(
     slots(wanted).clamp(1, wanted)
 }
 
+// Offline pipelines use a scope digest, fixed-width fingerprints and a
+// trailing BLAKE3 checksum. Treat missing, oversized or corrupt data as cold.
+const MAX_FINGERPRINTS: usize = 1 << 20;
+type Fingerprints = HashSet<[u8; 32]>;
+
+fn load_fingerprints(path: &Path, scope: blake3::Hash) -> Fingerprints {
+    use std::io::Read;
+
+    fn read(path: &Path, scope: blake3::Hash) -> Option<Fingerprints> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let len = usize::try_from(meta.len()).ok()?;
+        if !(64..=(MAX_FINGERPRINTS + 2) * 32).contains(&len) || !len.is_multiple_of(32) {
+            return None;
+        }
+        let mut data = vec![0; len];
+        file.read_exact(&mut data).ok()?;
+        let (body, checksum) = data.split_at(len - 32);
+        if &body[..32] != scope.as_bytes() || blake3::hash(body).as_bytes() != checksum {
+            return None;
+        }
+        Some(body[32..].as_chunks::<32>().0.iter().copied().collect())
+    }
+
+    read(path, scope).unwrap_or_default()
+}
+
+fn save_fingerprints(path: &Path, scope: blake3::Hash, set: &Fingerprints) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if set.len() > MAX_FINGERPRINTS {
+        return Err(std::io::Error::other("too many shader fingerprints"));
+    }
+    let mut data = Vec::with_capacity((set.len() + 2) * 32);
+    data.extend_from_slice(scope.as_bytes());
+    for hash in set {
+        data.extend_from_slice(hash);
+    }
+    let checksum = blake3::hash(&data);
+    data.extend_from_slice(checksum.as_bytes());
+
+    let nonce = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let temp = path.with_extension(format!("{}-{nonce}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let write = file.write_all(&data).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = write.and_then(|_| std::fs::rename(&temp, path)) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
 mod discovery;
 mod journal;
 pub(crate) mod digests;
