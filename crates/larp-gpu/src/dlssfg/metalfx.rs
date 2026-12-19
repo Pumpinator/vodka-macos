@@ -4,7 +4,7 @@
 use super::{Inputs, Pictures, View, single};
 use crate::dlss::{Map, Params, succeeded};
 use std::ffi::c_void;
-use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
+use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::Interface;
 
@@ -104,6 +104,7 @@ pub(super) fn interpolate(
     list: &ID3D12GraphicsCommandList,
     feature: &NgxFeature,
     pictures: &Pictures,
+    current: &ID3D12Resource,
     inputs: &Inputs,
     view: &View,
     previous: Option<View>,
@@ -145,7 +146,7 @@ pub(super) fn interpolate(
     );
     let vectors = repaired.as_ref().unwrap_or(&inputs.copies.vectors);
     let _held = crate::dlss::lock();
-    map.set_resource(c"DLSSG.Backbuffer", pictures.kept.as_raw());
+    map.set_resource(c"DLSSG.Backbuffer", current.as_raw());
     map.set_resource(c"DLSSG.MVecs", vectors.as_raw());
     map.set_resource(c"DLSSG.Depth", inputs.copies.depth.as_raw());
     map.set_resource(c"DLSSG.HUDLess", std::ptr::null_mut());
