@@ -44,6 +44,18 @@ hardware DXR, MetalFX 2× and full prewarming. Check the runtime with
 shader translator update the first prewarm can take longer while the cache
 is rebuilt. Keep the existing cache.
 
+The Mac port includes selected [VODKA 0.8 changes](https://github.com/skuza-oss/vodka/releases/tag/v0.8.0)
+for streamed textures, shared memory and shader caching. Expect one shader
+rebuild after updating. Future app version changes can keep the translations
+when the translator, its dependencies and the GPU settings stay the same.
+
+To experiment with reusing offline pipeline checks on CrossArch, run
+`LARP_MACOS_PREPARE_REUSE=1 ./start-macos.sh --play`. The launcher checks
+the GPU, OS and runtime files. With a matching cache, eight distinct checks
+must succeed with a median of 15 ms or less before reuse starts. Missing
+identity data or a slow sample keeps the regular checks. Omit the variable
+to return to normal full preparation. This only affects offline checks.
+
 The shader scan and pipeline preload are separate. Once the game window
 appears, watch the pipeline counter. A loading screen reporting 30 FPS
 can still be drawing just one image per frame. For a one-off launch with
@@ -123,6 +135,8 @@ VODKA_HOST_PRESSURE=1 ./start-macos.sh --compare-runtime crossarch --thread-qos 
 | `LARP_MACOS_PAGE_READS=1` | Keep independent bounds checks for raw shader resource reads that may span a 64 KiB copy boundary. This can also split dynamic reads whose alignment cannot be proven, increasing GPU work. |
 | `LARP_MACOS_AUDIO_STEADY=1` | If Wine wakes a spatial audio writer with a full buffer, retry at 1 ms intervals for up to 40 ms. Other failures return immediately. Look for `macOS spatial audio buffer recovery` and compare recovered and expired counts. |
 | `LARP_MACOS_FG_COLOR_GUARD=1` | Reduce midpoint color trails with the two neighboring real frames before drawing the HUD. Requires MetalFX 2× frame generation, a compatible 8-bit SDR pair and a single HUD in the combined presentation pass. The older `LARP_METALFX_FG_GUARD=1` compute path takes precedence. |
+| `LARP_VIEW_AGE=1` | Delay publishing texture views still in GPU use. Use `0` to collect counts only. Leave unset for normal D3DMetal behavior. |
+| `LARP_RTAS_COPY_BARRIER=1` | Add synchronization around copies of ray-tracing acceleration structures. The extra waits may affect frame time. |
 | `VODKA_HOST_PRESSURE=1` | Sample thermal pressure, memory pressure, compressed memory and swap counters once a second during explicit translator play. Does not run in probes, paired comparisons or offline prewarm. |
 
 The shader source update changes the translation fingerprint. The first

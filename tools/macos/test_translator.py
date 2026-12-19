@@ -206,7 +206,8 @@ class Comparison(unittest.TestCase):
             builder.touch()
             controls = dict(VODKA_FSR4="full-rg", VODKA_FSR4_SRC=str((self.root/"source").resolve()),
                             LARP_STREAMED_DISCARD="0", LARP_EXIT_GAME="0", LARP_DS_CRASH_FLOOR="0.6",
-                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0", **overrides)
+                            LARP_RGB32_RAW="1", VODKA_KEEP_AWAKE="0", LARP_VIEW_AGE="0",
+                            LARP_RTAS_COPY_BARRIER="1", **overrides)
             probed.clear()
             with patch.dict(os.environ, controls):
                 t.main(args)
@@ -227,12 +228,61 @@ class Comparison(unittest.TestCase):
             self.assertEqual(game_env["LARP_VSYNC"], "1")
             self.assertNotIn("LARP_MACOS_WARM_REQUEST", game_env)
             self.assertNotIn("LARP_MACOS_OVERLAP_PREWARM", game_env)
+            for driver in ("a"*64, None):
+                run.reset_mock()
+                with patch.dict(os.environ, LARP_MACOS_PREPARE_REUSE="1", LARP_MACOS_PREPARE_DRIVER="bad"), \
+                        patch.object(t, "prepare_driver", return_value=driver):
+                    t.main(args)
+                warm, launch = run.call_args_list
+                for key in ("LARP_MACOS_PREPARE_REUSE", "LARP_MACOS_PREPARE_DRIVER"):
+                    self.assertNotIn(key, probed)
+                    self.assertNotIn(key, launch.kwargs["env"])
+                self.assertEqual(warm.kwargs["env"].get("LARP_MACOS_PREPARE_DRIVER"), driver)
+                self.assertEqual(warm.kwargs["env"].get("LARP_MACOS_PREPARE_REUSE"), "1" if driver else None)
+
             run.reset_mock()
             run.side_effect = subprocess.CalledProcessError(1, "prewarm")
             with self.assertRaises(subprocess.CalledProcessError):
                 t.main(args)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.args[0][2], "prewarm")
+
+    def test_prepare_driver_requires_one_known_gpu_and_the_actual_runtime(self):
+        gpu = dict(sppci_model="Apple M5 Pro", sppci_cores="20")
+        files = [*t.driver_files(self.lib, False), self.lib/"wine/x86_64-windows/d3d12.dll",
+                 self.lib/"wine/x86_64-windows/dxgi.dll",
+                 self.lib/"external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib"]
+        for path in files:
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"runtime")
+        with patch.object(t.subprocess, "check_output") as info:
+            for adapters in ([], [gpu, gpu], [{}]):
+                info.return_value = json.dumps(dict(SPDisplaysDataType=adapters))
+                self.assertIsNone(t.prepare_driver(self.lib, "rosetta"))
+            info.return_value = json.dumps(dict(SPDisplaysDataType=[gpu]))
+            original = t.prepare_driver(self.lib, "rosetta")
+            self.assertRegex(original, r"^[a-f0-9]{64}$")
+            self.assertIsNone(t.prepare_driver(self.lib, t.CROSS))
+            with patch.object(t.platform, "mac_ver", return_value=("27.3",)):
+                self.assertNotEqual(original, t.prepare_driver(self.lib, "rosetta"))
+            for path in files:
+                path.write_bytes(b"changed")
+                self.assertNotEqual(original, t.prepare_driver(self.lib, "rosetta"))
+                path.unlink()
+                self.assertIsNone(t.prepare_driver(self.lib, "rosetta"))
+                path.write_bytes(b"runtime")
+            renamed = self.lib.rename(self.root/"other")
+            self.assertEqual(original, t.prepare_driver(renamed, "rosetta"))
+            gpu["sppci_cores"] = "16"
+            info.return_value = json.dumps(dict(SPDisplaysDataType=[gpu]))
+            self.assertNotEqual(original, t.prepare_driver(renamed, "rosetta"))
+
+    def test_prepare_force_or_evidence_disables_reuse(self):
+        for flag in ("LARP_PREPARE_FORCE_PIPELINES", "LARP_EVIDENCE_TELEMETRY"):
+            with patch.dict(os.environ, {flag: "1", "LARP_MACOS_PREPARE_REUSE": "1"}), \
+                    patch.object(t, "prepare_driver") as driver:
+                self.assertEqual(t.prepare_environment({}, self.lib, t.CROSS), {})
+                driver.assert_not_called()
 
     def test_prewarm_requires_play(self):
         with patch("sys.stderr"), patch.object(t, "probe") as probe:

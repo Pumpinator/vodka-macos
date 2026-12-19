@@ -1,5 +1,6 @@
 """Compare x64 VODKA on two Wine hosts or play using a separate Wine prefix."""
 import argparse
+import hashlib
 import json
 import mmap
 import os
@@ -40,6 +41,49 @@ def check_slice(binary, arch):
         raise ValueError(f"Need {arch} in {binary} (found {info.stdout.strip() or 'no Mach-O slice'})")
 
 
+def driver_files(lib, arm):
+    unix = lib / "wine" / ("aarch64-unix" if arm else "x86_64-unix")
+    return (lib/"external/D3DMetal.framework/Versions/A/D3DMetal",
+            lib/"external/libd3dshared.dylib", unix/"d3d12.so", unix/"dxgi.so")
+
+
+def prepare_driver(lib, translator):
+    # GPTK version strings alone miss locally replaced runtime files. A missing
+    # or ambiguous adapter must cost a full warm, never a false cache hit.
+    try:
+        info = subprocess.check_output(
+            ["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"], timeout=8)
+        gpu, = json.loads(info)["SPDisplaysDataType"]
+        model, cores = gpu["sppci_model"], int(gpu["sppci_cores"])
+        if not model.startswith("Apple ") or cores <= 0 or not platform.mac_ver()[0]:
+            return None
+        identity = [platform.mac_ver()[0], os.uname().version, model, cores, translator]
+        arm = translator == CROSS
+        windows = lib/"wine"/("aarch64-windows" if arm else "x86_64-windows")
+        files = [*driver_files(lib, arm), windows/"d3d12.dll", windows/"dxgi.dll",
+                 lib/"external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib"]
+        if arm:
+            files.extend([lib/"external/CrossArchitecture.framework/CrossArchitecture",
+                          lib/"wine/aarch64-unix/libcrossarchitecture.so", lib/"wine/aarch64-windows"/DLL])
+        identity.extend(setup.digest(path) for path in files)
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def prepare_environment(env, lib, translator):
+    warm = env.copy()
+    if (os.environ.get("LARP_MACOS_PREPARE_REUSE") == "1"
+            and os.environ.get("LARP_PREPARE_FORCE_PIPELINES") != "1"
+            and "LARP_EVIDENCE_TELEMETRY" not in os.environ):
+        driver = prepare_driver(lib, translator)
+        if driver:
+            warm.update(LARP_MACOS_PREPARE_REUSE="1", LARP_MACOS_PREPARE_DRIVER=driver)
+        else:
+            print("Could not identify the Metal driver. Running full prewarm.", flush=True)
+    return warm
+
+
 def validate(translator, wine, lib):
     arm = translator == CROSS
     if arm and int(platform.mac_ver()[0].split(".")[0] or 0) < 27:
@@ -51,13 +95,11 @@ def validate(translator, wine, lib):
     version = setup.metal_version(lib, "aarch64" if arm else "x86_64")
     if not version or re.fullmatch(r"4\.0b0*[0-3]", version):
         raise ValueError("Both arms require the same GPTK 4.0 beta 4 or newer. " + setup.GPTK_LINK)
-    unix = lib / "wine" / ("aarch64-unix" if arm else "x86_64-unix")
-    for path in (lib/"external/D3DMetal.framework/Versions/A/D3DMetal",
-                 lib/"external/libd3dshared.dylib", unix/"d3d12.so", unix/"dxgi.so"):
+    for path in driver_files(lib, arm):
         check_slice(path, arch)
     if arm:
         check_slice(lib/"external/CrossArchitecture.framework/CrossArchitecture", "arm64|arm64e")
-        check_slice(unix/"libcrossarchitecture.so", arch)
+        check_slice(lib/"wine/aarch64-unix/libcrossarchitecture.so", arch)
         client = lib/"wine/aarch64-windows"/DLL
         if not client.is_file():
             raise ValueError(f"Missing CrossArch client {client}")
@@ -260,7 +302,7 @@ def main(argv=None):
                 "LARP_AUDIO_TIMING", "LARP_MACOS_STEREO", "LARP_PIPELINE_WORKERS",
                 "LARP_PHOTO_DIR", "LARP_ANISOTROPY", "LARP_BARRIER_PRUNE", "LARP_RAIN_FIX",
                 "LARP_MACOS_FAST_WAIT", "LARP_MACOS_STREAMING", "LARP_MACOS_COMPOSITE",
-                "LARP_HDR", "LARP_MACOS_HDR_COMPOSITE",
+                "LARP_HDR", "LARP_MACOS_HDR_COMPOSITE", "LARP_VIEW_AGE", "LARP_RTAS_COPY_BARRIER",
                 "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
                 "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY",
                 "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD", "LARP_METALFX_FG_GUARD",
@@ -282,7 +324,7 @@ def main(argv=None):
             # The prewarm subcommand includes this prefix's captured shader containers.
             # Run it with the same executable, device, settings and cache as play.
             subprocess.run(["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent)],
-                           env=env.copy(), cwd=ROOT, check=True)
+                           env=prepare_environment(env, lib, args.translator), cwd=ROOT, check=True)
             env["LARP_LAZY_PIPELINES"] = "0"
             print("Shader preparation finished. Starting with full pipeline preloading.", flush=True)
         else:

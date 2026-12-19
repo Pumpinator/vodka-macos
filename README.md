@@ -452,7 +452,7 @@ for modes, reconnects and controls.
 
 ## Upstream Windows project
 
-Based on [skuza-oss/vodka v0.7.7](https://github.com/skuza-oss/vodka/commit/6a4f304a73eb96a7ba3504a956ec93f4d6527614). The following Windows instructions and benchmarks are from upstream.
+Based on [skuza-oss/vodka v0.7.7](https://github.com/skuza-oss/vodka/commit/6a4f304a73eb96a7ba3504a956ec93f4d6527614) with [selected 0.8 runtime changes for macOS](docs/macos.md#play-options). The following Windows instructions and benchmarks are from upstream.
 
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
 
