@@ -33,6 +33,7 @@ mod halves;
 /// A mesh program's own counts (`LARP_MESH_EXACT`, [`super::meshexact`]), a child module likewise.
 #[path = "meshcounts.rs"]
 mod meshcounts;
+mod native16;
 use super::meshexact::MeshExact;
 
 type Why = &'static str;
@@ -1584,6 +1585,7 @@ struct Lower<'a> {
     /// the one in force at the instruction being lowered ([`round16`]).
     round16: &'a [Option<u8>],
     mode16: Option<u8>,
+    native_f16: bool,
     /// The queries of the sites with a candidate body, by site ordinal
     /// ([`rayquery::OpenQuery`]).
     ray_queries: HashMap<u32, rayquery::OpenQuery>,
@@ -4278,6 +4280,7 @@ impl<'a> Lower<'a> {
             live_guards: HashMap::new(),
             round16: &shared.round16,
             mode16: Some(0),
+            native_f16: native16::enabled(),
             ray_queries: HashMap::new(),
             user_zero: None,
             user_zero_loading: false,
@@ -14838,6 +14841,11 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let i32t = self.s.t.i32;
         let f32t = self.s.t.f32;
+        if self.native_f16 && self.mode16 == Some(0) && v.omod == 0 && !v.clamp && v.sdwa.is_none()
+            && let Some(op) = native16::Alu::scalar(name)
+        {
+            return self.native_scalar(inst, op, guard);
+        }
         if name == "v_cvt_f32_f16" {
             let f = self.half_fsrc(inst, 0)?;
             return self.write_f(inst, f, guard);
@@ -15154,6 +15162,11 @@ impl<'a> Lower<'a> {
         if v.omod != 0 || !float && (v.clamp || v.neg != 0 || v.neg_hi != 0) {
             return Err("modifiers on a packed integer operation");
         }
+        let native = if self.native_f16 && self.mode16 == Some(0) && !v.clamp {
+            native16::Alu::packed(op)
+        } else {
+            None
+        };
         let c = self.cur;
         let f32t = self.s.t.f32;
         let mut halves = Vec::new();
@@ -15161,7 +15174,10 @@ impl<'a> Lower<'a> {
             let mut xs = Vec::new();
             for k in 0..n {
                 let h = self.packed_src(inst, k, high, float)?;
-                if float {
+                if native.is_some() {
+                    let neg = if high { v.neg_hi } else { v.neg };
+                    xs.push(self.native_half(h, false, neg >> k & 1 != 0));
+                } else if float {
                     let mut f = self
                         .s
                         .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[h]);
@@ -15175,7 +15191,9 @@ impl<'a> Lower<'a> {
                     xs.push(h);
                 }
             }
-            let r = if float {
+            let r = if let Some(alu) = native {
+                self.native_result(alu, &xs)
+            } else if float {
                 let mut f = match op {
                     "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
                     "mul_f16" => self.s.m.bin(c, Bin::Mul, xs[0], xs[1]),

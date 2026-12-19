@@ -502,6 +502,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         "SET",
         EnvCache("LARP_F16_NATIVE"),
     ),
+    ("emit/lower/native16.rs", "enabled", "REQUESTED", EnvCache("LARP_MACOS_NATIVE_F16")),
     ("emit/f16native.rs", "tls", "ATTEMPTS", ThreadScope),
     ("emit/f16native.rs", "module", "TALLY", Diagnostics),
     (

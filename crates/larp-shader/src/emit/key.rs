@@ -39,6 +39,7 @@ pub const LATER_SWITCHES: &[&str] = &[
     "LARP_MACOS_PAGE_READS",
     "LARP_SUN_TILE_PACK",
     "LARP_WATER_TAPS",
+    "LARP_MACOS_NATIVE_F16",
 ];
 pub const EMULATION: &[&str] = &[
     "LARP_VIEW_LIMIT",
