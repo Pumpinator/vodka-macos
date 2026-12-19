@@ -289,9 +289,10 @@ struct Plan {
     ranked: VecDeque<Arc<Pending>>,
     // Exact prior draws missing from the title's initial creation batch.
     recovered: VecDeque<Arc<Pending>>,
-    cached: Option<std::sync::mpsc::Receiver<Vec<Pending>>>,
+    cached: Option<std::sync::mpsc::Receiver<cached_draws::Recovered>>,
     replayed: usize,
     trace_replay: bool,
+    traced: Vec<Arc<Pending>>,
     // Only after the normal list, while the world is still loading.
     streaming: VecDeque<Arc<Pending>>,
     // Only the extended streaming window may spend these slots.
@@ -520,7 +521,7 @@ pub(super) fn prepare() -> usize {
         plan.streaming = streaming_candidates(hints, slots, reserve, extended);
     }
     if count > 0 && extended && room_for_predictions(true, avail_memory_headroom()) {
-        plan.cached = cached_draws::start(slots);
+        plan.cached = cached_draws::start(slots, hitches);
     }
     let _ = PLAN.set(Mutex::new(plan));
     count
@@ -624,7 +625,7 @@ fn recovery_pairs(live: Vec<Arc<Pending>>, drawn: &HashSet<String>) -> HashMap<S
 
 // Lazy startup sees only the states already created by the title. It can
 // draw the same mesh and pixel shaders with different targets much later.
-// Recover those exact draws from the local list, using only live shaders.
+// Prefer completed single-target disk results, then recover with live pairs.
 fn recover_draws(start: Instant, workers: usize) {
     if workers == 0 || start.elapsed() >= Duration::from_secs(2)
         || crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed)
@@ -642,46 +643,56 @@ fn recover_draws(start: Instant, workers: usize) {
         let Some(map) = shared.as_ref() else { return };
         recovery_inputs(map, drawn)
     };
-    if live.is_empty() {
+    let Some(plan) = PLAN.get() else { return };
+    let (reader, reserve) = {
+        let mut plan = plan.lock().unwrap_or_else(|e| e.into_inner());
+        let reserve = (workers.min(24) * 128).saturating_sub(plan.early_reserve.len());
+        (plan.cached.take(), reserve)
+    };
+    if reserve == 0 {
         return;
     }
     let pairs = recovery_pairs(live, drawn);
-    if pairs.is_empty() {
+    // Never wait on the reader. Late materials can have no live pair at all.
+    let cached = reader.and_then(|rx| rx.try_recv().ok()).unwrap_or_default();
+    if crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed) {
         return;
     }
     let mut states = super::super::created::ReplayStates::default();
     let mut recovered = VecDeque::new();
     let mut records = 0usize;
-    let limit = workers.min(24) * 8;
-    super::super::created::visit(|record| {
-        records += 1;
-        if records % 256 == 0
-            && (began.elapsed() >= Duration::from_millis(250) || crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed))
-        {
-            return false;
+    let limit = (workers.min(24) * 8).min(reserve);
+    for p in cached.priority.into_iter().take(limit) {
+        if missing.remove(p.key()) {
+            recovered.push_back(shared(p));
         }
-        if let [("mesh", mesh), ("pixel", pixel)] = record.shaders.as_slice() {
-            let stages = Stages::from([("mesh", mesh.as_str()), ("pixel", pixel.as_str())].into_iter());
-            if let Some(live) = pairs.get(&stages)
-                && missing.contains(states.key(&record).as_str())
-                && let Some(g) = record.graphics()
-                && (single_target(&g) || drawn.contains(live.key()))
-                && let Some(p) = take_draw(live, g, &mut missing)
+    }
+    let priority = recovered.len();
+    if priority < limit && !pairs.is_empty() && !missing.is_empty() {
+        super::super::created::visit(|record| {
+            records += 1;
+            if records % 256 == 0
+                && (began.elapsed() >= Duration::from_millis(250) || crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed))
             {
-                recovered.push_back(shared(p));
+                return false;
             }
-        }
-        recovered.len() < limit && !missing.is_empty()
-    });
-    let Some(plan) = PLAN.get() else { return };
-    let mut plan = plan.lock().unwrap_or_else(|e| e.into_inner());
-    // Live pairs keep first claim on the recovery budget. Never wait on I/O.
-    let live_count = recovered.len();
-    if let Some(reader) = plan.cached.take()
-        && let Ok(cached) = reader.try_recv()
-        && !crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed)
-    {
-        for p in cached {
+            if let [("mesh", mesh), ("pixel", pixel)] = record.shaders.as_slice() {
+                let stages = Stages::from([("mesh", mesh.as_str()), ("pixel", pixel.as_str())].into_iter());
+                if let Some(live) = pairs.get(&stages)
+                    && missing.contains(states.key(&record).as_str())
+                    && let Some(g) = record.graphics()
+                    && (single_target(&g) || drawn.contains(live.key()))
+                    && let Some(p) = take_draw(live, g, &mut missing)
+                {
+                    recovered.push_back(shared(p));
+                }
+            }
+            recovered.len() < limit && !missing.is_empty()
+        });
+    }
+    let live_count = recovered.len() - priority;
+    if !crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed) {
+        for p in cached.spare {
             if recovered.len() >= limit {
                 break;
             }
@@ -690,14 +701,13 @@ fn recover_draws(start: Instant, workers: usize) {
             }
         }
     }
+    let mut plan = plan.lock().unwrap_or_else(|e| e.into_inner());
     // Keep the same overall streaming limit, including early predictions.
-    let reserve = (workers.min(24) * 128).saturating_sub(plan.early_reserve.len());
-    recovered.truncate(reserve);
     let count = recovered.len();
     plan.trace_replay = std::env::var("LARP_MACOS_TRACE_REPLAY").as_deref() == Ok("1");
     plan.streaming.truncate(reserve - count);
     plan.recovered = recovered;
-    tracing::info!(count, records, from_disk = count.saturating_sub(live_count), ms = began.elapsed().as_millis() as u64, "pipelines: recovered late draws");
+    tracing::info!(count, records, priority, from_disk = count - live_count, ms = began.elapsed().as_millis() as u64, "pipelines: recovered late draws");
 }
 
 impl LoadingTail {
@@ -733,7 +743,14 @@ impl LoadingTail {
             std::thread::sleep(Duration::from_millis(10));
         }
         if self.done {
-            let replayed = PLAN.get().map_or(0, |p| p.lock().unwrap_or_else(|e| e.into_inner()).replayed);
+            let (replayed, traced) = PLAN.get().map(|p| {
+                let mut plan = p.lock().unwrap_or_else(|e| e.into_inner());
+                (plan.replayed, std::mem::take(&mut plan.traced))
+            }).unwrap_or_default();
+            for p in traced {
+                let ready = matches!(p.made.get(), Some(Some(_)));
+                tracing::info!(key = %p.key(), ready, "pipelines: recovered draw at end of streaming");
+            }
             tracing::info!(admitted = self.admitted, replayed, ms = start.elapsed().as_millis() as u64, extended,
                 "pipelines: quick start predictions queued during streaming");
         }
@@ -764,7 +781,12 @@ fn fill_ranked(slots: usize, extended: bool) -> (usize, bool) {
             if enqueue(&p, QUEUED) {
                 match source {
                     LoadingSource::Ranked => plan.remaining = plan.remaining.saturating_sub(1),
-                    LoadingSource::Recovered => plan.replayed += 1,
+                    LoadingSource::Recovered => {
+                        plan.replayed += 1;
+                        if plan.trace_replay {
+                            plan.traced.push(p.clone());
+                        }
+                    }
                     LoadingSource::Reserve => {}
                 }
                 tracing::debug!(key = %p.key(), ?source, "pipelines: queued during loading");

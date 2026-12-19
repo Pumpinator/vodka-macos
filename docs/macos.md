@@ -1454,7 +1454,20 @@ up to 64 additional predictions per loading worker.
   for this scan. Live pairs take priority and disk matches use only the
   remaining recovery slots. Check `from_disk` in the recovery log and
   `replayed` in the streaming log. Neither count confirms a faster draw.
-  This experiment is off by default.
+  On Series S with extended overlap and a recorded hitch history,
+  `LARP_MACOS_HITCH_REPLAY=1` checks the same local cache for missing
+  single-target depth-tested draws. This works independently of the
+  six-target switch. Up to two of the eight recovery slots per worker
+  go to exact disk matches before live pairs. Recorded stalls go first,
+  with one slot per worker reserved for other recent draws when available.
+  Among those draws, the state created just before a recorded stall
+  takes priority. A frame can wait on both even when only one wait
+  reached the 500 ms recording threshold. Both experiments are
+  off by default and share a single bounded reader. A late reader is
+  skipped. With `LARP_MACOS_TRACE_REPLAY=1`, check the full keys and
+  `ready` at the end of queue admission. A pending pipeline can still
+  finish before first use, so compare gameplay draw waits too.
+
   Before speculative streaming work, the loader prioritizes up to eight
   recovered depth-tested pipelines per loading worker. The streaming
   log includes these jobs in `admitted` and reports their count separately
