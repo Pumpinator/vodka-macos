@@ -137,11 +137,20 @@ mod tests {
     use crate::ir;
 
     fn emit(on: bool, body: &[u32]) -> Vec<u8> {
-        let native = image_program(body);
+        emit_wave(on, body, false)
+    }
+
+    fn emit_wave(on: bool, body: &[u32], wave64: bool) -> Vec<u8> {
+        let mut native = image_program(body);
+        native.wave64 = wave64;
         let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
         let previous = TEST_MODE.replace(Some(on));
         let dxil = emit_program(&native, &p);
         TEST_MODE.set(previous);
+        #[cfg(windows)]
+        if let Some(path) = crate::emit::validator::Validator::default_path() {
+            crate::emit::validator::Validator::load(Some(&path)).unwrap().validate(&mut dxil.clone()).unwrap();
+        }
         dxil
     }
 
@@ -184,6 +193,7 @@ mod tests {
         let add = vop3(0x132, 0, 257, 258, 0);
         check_abi(&emit(false, &add), false);
         check_abi(&emit(true, &add), true);
+        check_abi(&emit_wave(true, &add, true), true);
         let clamp = [add[0] | 1 << 15, add[1]];
         let toward_zero = [0xBF80_0000 | 0x24 << 16 | 3 << 2, add[0], add[1]];
         for body in [&clamp[..], &toward_zero[..]] {
