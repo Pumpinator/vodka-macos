@@ -11,6 +11,12 @@ pub(super) fn enabled() -> bool {
 
 impl Module {
     fn within_metal_page(&self, address: V, width: u32) -> bool {
+        // Shader::op clamps byte addresses at an aligned sentinel. Use
+        // that fact for the proof, keeping the clamp on every actual read.
+        let address = match self.op_of(address).and_then(|op| self.umin_limit(op)) {
+            Some((base, 0x7fff_ffc0)) => base,
+            _ => address,
+        };
         if let Some((32, offset)) = self.int_k(address) {
             return (offset & 0xffff) + u64::from(4 * width) <= 65536;
         }
@@ -55,6 +61,10 @@ impl Module {
                 {
                     let mut scalar = args.to_vec();
                     let address = scalar[2];
+                    let clamped = self
+                        .op_of(address)
+                        .and_then(|op| self.umin_limit(op))
+                        .is_some_and(|(_, max)| max <= u64::from(u32::MAX - 12));
                     scalar[4] = self.i8(1);
                     scalar[5] = self.i32(4);
                     // Keep the reads at the original instruction, before
@@ -68,9 +78,11 @@ impl Module {
                             let at = self.bin(b, Bin::Add, address, delta);
                             // The offset is only 32 bits. A wrapped tail must
                             // not read bytes from the start of the buffer.
-                            if self.int_k(address).is_some_and(|(_, base)| {
-                                base + u64::from(4 * lane) <= u64::from(u32::MAX)
-                            }) {
+                            if clamped
+                                || self.int_k(address).is_some_and(|(_, base)| {
+                                    base + u64::from(4 * lane) <= u64::from(u32::MAX)
+                                })
+                            {
                                 scalar[2] = at;
                                 None
                             } else {
@@ -151,6 +163,15 @@ mod tests {
                 139,
                 &[h, addr, undef, mask, four],
             );
+            // An optimizer-created call may no longer carry the clamp.
+            if addr == wrapping {
+                let V::Inst(id) = read else { panic!() };
+                let Op::Call(_, args) = &mut s.m.insts[id as usize].op else {
+                    panic!()
+                };
+                args[2] = addr;
+            }
+            let addr = s.m.raw_read_args(read).unwrap().1[2];
             let lo = s.m.extract(b, read, 0);
             let hi = s.m.extract(b, read, 3);
             if status {
@@ -164,7 +185,7 @@ mod tests {
             let Some(&Op::Extract(low, 0)) = s.m.op_of(lo) else {
                 panic!()
             };
-            if addr == offset || addr == wrapping {
+            if addr == wrapping {
                 let Some(&Op::Select(flag, _, value)) = s.m.op_of(hi) else {
                     panic!()
                 };
