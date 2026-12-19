@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 import rates
+import host_pressure
 
 
 HITCH = "hitch: frame interval exceeded threshold"
@@ -160,6 +161,11 @@ def display(report):
           ", ".join(f">{key[5:]} {count}" for key, count in exact.items()))
     print(f"Logged intervals >=100 ms  {r['logged_ge_100ms']}, with wait fields {r['with_wait_fields']}, "
           f"any pipeline wait plus translation wait >50% of interval {r['pso_and_thin_over_half']}")
+    if "host" in r:
+        print("System-wide host samples", r["host"]["samples"], "peaks", r["host"]["peaks"])
+        for hitch in r["worst_logged"]:
+            if "host" in hitch:
+                print(f"  {hitch['when']} {hitch['dt_ms']} ms", hitch["host"])
     if r["worst_logged"]:
         worst = r["worst_logged"][0]
         print(f"Longest logged interval >=100 ms  {worst['dt_ms']} ms at {worst['when']}")
@@ -208,6 +214,9 @@ def main():
             parser.error("--start is required for a log file")
         with path.open(errors="replace") as stream:
             result = analyze(stream, start, 60 if args.seconds is None else args.seconds, until)
+        samples = path.with_suffix(".host.jsonl")
+        if samples.is_file():
+            host_pressure.correlate(samples, result)
         if args.drawn_list:
             with args.drawn_list.open() as history:
                 compare_history(result, history, args.known_prefix)

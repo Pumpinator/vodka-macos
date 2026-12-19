@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import setup
+import host_pressure
 
 ROOT = setup.ROOT
 HOME = setup.HOME
@@ -290,7 +291,8 @@ def main(argv=None):
         shutil.copytree(pair/"seed", home/"data")
         log = home/"game.log"
     print(f"Recording {args.translator} to {log}", flush=True)
-    with log.open("xb") as stream:
+    monitor = args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1"
+    with log.open("xb") as stream, host_pressure.monitor(log, monitor):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-s", str(game),
                         "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
                        stderr=subprocess.STDOUT, check=True)
