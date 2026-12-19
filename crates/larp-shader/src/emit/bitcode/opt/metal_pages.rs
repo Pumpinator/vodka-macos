@@ -2,7 +2,7 @@
 //! runs beyond a 64 KiB title-memory copy (srt54558/macbox-gdk 1ccdf8a).
 //! Recover independent per-dword bounds checks after raw-load coalescing.
 
-use super::{Bin, Module, Op, Term, V, for_each_operand};
+use super::{Bin, Module, Op, Term, V, for_each_operand, pred};
 
 pub(super) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -63,12 +63,36 @@ impl Module {
                         if bits & (1 << lane) == 0 {
                             continue;
                         }
-                        if lane != 0 {
+                        let wrap = if lane != 0 {
                             let delta = self.i32(4 * lane);
-                            scalar[2] = self.bin(b, Bin::Add, address, delta);
-                        }
+                            let at = self.bin(b, Bin::Add, address, delta);
+                            // The offset is only 32 bits. A wrapped tail must
+                            // not read bytes from the start of the buffer.
+                            if self.int_k(address).is_some_and(|(_, base)| {
+                                base + u64::from(4 * lane) <= u64::from(u32::MAX)
+                            }) {
+                                scalar[2] = at;
+                                None
+                            } else {
+                                let overflow = self.cmp(b, pred::IULT, at, address);
+                                scalar[2] = self.select(b, overflow, address, at);
+                                Some(overflow)
+                            }
+                        } else {
+                            None
+                        };
                         let value = self.call(b, V::Func(func), scalar.clone());
-                        lanes.insert((id, lane), value);
+                        let replacement = if let Some(overflow) = wrap {
+                            let zero = if self.funcs[func as usize].name.ends_with(".f32") {
+                                self.f32(0)
+                            } else {
+                                self.i32(0)
+                            };
+                            Op::Select(overflow, zero, self.extract(b, value, 0))
+                        } else {
+                            Op::Extract(value, 0)
+                        };
+                        lanes.insert((id, lane), replacement);
                     }
                 } else {
                     self.blocks[b].body.push(id);
@@ -80,9 +104,9 @@ impl Module {
                 for &id in &block.body {
                     let op = &mut self.insts[id as usize].op;
                     if let Op::Extract(V::Inst(src), lane) = *op
-                        && let Some(&value) = lanes.get(&(src, lane))
+                        && let Some(value) = lanes.get(&(src, lane))
                     {
-                        *op = Op::Extract(value, 0);
+                        *op = value.clone();
                     }
                 }
             }
@@ -109,10 +133,12 @@ mod tests {
         let four = s.m.i32(4);
         let inside = s.m.i32(65520);
         let edge = s.m.i32(65528);
+        let wrapping = s.m.i32(u32::MAX - 7);
         let mut cases = Vec::new();
         for (addr, status, split) in [
             (inside, false, false),
             (edge, false, true),
+            (wrapping, false, true),
             (offset, false, true),
             (aligned, false, false),
             (edge, true, false),
@@ -138,6 +164,21 @@ mod tests {
             let Some(&Op::Extract(low, 0)) = s.m.op_of(lo) else {
                 panic!()
             };
+            if addr == offset || addr == wrapping {
+                let Some(&Op::Select(flag, _, value)) = s.m.op_of(hi) else {
+                    panic!()
+                };
+                let Some(&Op::Extract(src, 0)) = s.m.op_of(value) else {
+                    panic!()
+                };
+                let (_, args, width) = s.m.raw_read_args(src).unwrap();
+                assert_eq!(width, 1);
+                assert!(
+                    matches!(s.m.op_of(args[2]), Some(&Op::Select(check, base, _))
+                    if check == flag && base == addr)
+                );
+                continue;
+            }
             let Some(&Op::Extract(high, lane)) = s.m.op_of(hi) else {
                 panic!()
             };
