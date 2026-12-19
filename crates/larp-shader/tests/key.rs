@@ -197,6 +197,14 @@ fn every_setter_moves_settings_and_generation() {
             );
         }};
     }
+    // The GPU layer salts the translation hash for Metal separately from
+    // the PC settings. Changing host must still invalidate its snapshot.
+    let generation = emit::settings_generation();
+    let metal = emit::host_metal();
+    emit::set_host_metal(!metal);
+    assert_ne!(emit::host_metal(), metal);
+    assert!(emit::settings_generation() > generation);
+    emit::set_host_metal(metal);
     change!(emit::set_host_max_wave(64));
     change!(emit::set_host_amd(true));
     change!(emit::set_host_rdna2(true));
@@ -331,6 +339,7 @@ fn output_digest_is_deterministic_and_sensitive() {
 #[derive(Clone, Copy)]
 enum Class {
     Setting(&'static str),
+    MetalHost,
     EnvCache(&'static str),
     Memo,
     Diagnostics,
@@ -495,6 +504,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         "ASKED",
         EnvCache("LARP_CLASSIFIER_UINT"),
     ),
+    ("emit/by_hash.rs", "rgb32_raw", "ON", EnvCache("LARP_RGB32_RAW")),
     ("emit/by_hash.rs", "tls", "LOWERING", ThreadScope),
     (
         "emit/f16native.rs",
@@ -610,12 +620,18 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         "SET",
         EnvCache("LARP_MESH_EXACT"),
     ),
+    ("emit/mesh_link.rs", "mesh_declared_prune_enabled", "ON", EnvCache("LARP_MESH_DECLARED_PRUNE")),
+    ("emit/mesh_link.rs", "tls", "INPUTS", ThreadScope),
+    ("emit/mesh_link.rs", "tls", "IDLE_CLIP_OUT", ThreadScope),
+    ("emit/mesh_link.rs", "tls", "PACKED", ThreadScope),
+    ("emit/mesh_link.rs", "tls", "UNREAD_OUT", ThreadScope),
     ("emit/meshexact.rs", "tls", "FORCE", ThreadScope),
     ("emit/meshexact.rs", "module", "CLASSES", Diagnostics),
     ("emit/meshexact.rs", "module", "SHAPES", Diagnostics),
     ("emit/meshexact.rs", "module", "MISMATCHED", Diagnostics),
     ("emit/mod.rs", "loop_limit", "LIMIT", EnvCache("LARP_SHADER_LOOP_LIMIT")),
     ("emit/mod.rs", "loop_report", "ON", EnvCache("LARP_LOOP_REPORT")),
+    ("emit/mod.rs", "module", "HOST_METAL", MetalHost),
     ("emit/mod.rs", "module", "RX_9000", Setting("rx9000")),
     ("emit/mod.rs", "shader_opt", "PASSES", EnvCache("LARP_SHADER_OPT")),
     ("emit/mod.rs", "kills_go_on_read", "ASKED", EnvCache("LARP_KILLS_GO_ON")),
@@ -683,6 +699,8 @@ fn classified(path: &str, name: &str) -> bool {
         || matches!(
             (path, name),
             ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
+                // Selects per-pair relinking after both base translations.
+                | ("emit/mesh_link.rs", "LARP_MESH_DECLARED_PRUNE")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))
@@ -749,6 +767,7 @@ fn literal_switches_are_classified() {
 fn globals_are_registered() {
     let mut registered = GLOBALS.to_vec();
     let mut setters = vec![
+        "set_host_metal",
         "set_host_nvidia",
         "set_host_amd",
         "set_host_rdna2",
@@ -803,6 +822,8 @@ fn globals_are_registered() {
                     classified(path, switch) && lines[i..].iter().take(14).any(|l| l.contains(switch)),
                     "{path} {name} {switch}"
                 ),
+                // larp-gpu checks the salted hash in metal_has_a_distinct_translation_identity.
+                MetalHost => assert_eq!(name, "HOST_METAL"),
                 ThreadScope => assert_eq!(item, "tls"),
                 Memo | Diagnostics => {}
             }
