@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use larp_gpu::pipeline::MemoryLimit;
+use larp_gpu::shader_cache::pipeline_fingerprint;
 use larp_hle::modules::d3d12x;
 use larp_shader::HwStage;
 use larp_shader::emit::{self, host};
@@ -307,32 +308,19 @@ impl WarmedPipelines {
         cache: Option<&Self>,
         journal: &super::journal::Journal,
         hash: blake3::Hash,
-        stage: HwStage,
-        dxil: &[u8],
+        shader: &emit::HostShader,
         validate: impl FnOnce() -> (PipelineCheck, Duration),
     ) -> PipelineCheck {
-        journal.validate(hash, stage, dxil, || Self::check(cache, stage, dxil, validate))
+        journal.validate(hash, shader.stage, &shader.dxil, || Self::check(cache, shader, validate))
     }
 
     fn check(
         cache: Option<&Self>,
-        stage: HwStage,
-        dxil: &[u8],
+        shader: &emit::HostShader,
         validate: impl FnOnce() -> (PipelineCheck, Duration),
     ) -> PipelineCheck {
         let Some(cache) = cache else { return validate().0 };
-        let mut hash = blake3::Hasher::new();
-        hash.update(match stage {
-            HwStage::Ls => b"ls",
-            HwStage::Hs => b"hs",
-            HwStage::Es => b"es",
-            HwStage::Gs => b"gs",
-            HwStage::Vs => b"vs",
-            HwStage::Ps => b"ps",
-            HwStage::Ms => b"ms",
-            HwStage::Cs => b"cs",
-        });
-        let key = *hash.update(dxil).finalize().as_bytes();
+        let key = pipeline_fingerprint(shader);
         // Reserve the first distinct hits before entering the driver. Other
         // workers keep checking until ALL probes finish, without holding a
         // lock across driver calls or biasing the sample toward fast returns.
@@ -813,7 +801,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             luid,
             larp_gpu::console::current().name(),
             emit::host_uses_wave32(),
-            &stub_ps.dxil,
+            &pipeline_fingerprint(stub_ps),
         )?;
         let force = std::env::var("LARP_PREPARE_FORCE_PIPELINES").ok();
         let proof = std::env::var_os("LARP_EVIDENCE_TELEMETRY").is_some();
@@ -899,7 +887,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                                     (PipelineCheck::Attempted(result.is_ok()), elapsed)
                                 };
                                 WarmedPipelines::journaled_check(
-                                    warmed.as_ref(), journal, hash, s.stage, &s.dxil, validate,
+                                    warmed.as_ref(), journal, hash, s, validate,
                                 )
                             });
                         }
@@ -1041,8 +1029,16 @@ mod tests {
         (dir, warm_bucket(GPU, "X", true, b"stub"))
     }
 
+    fn sample_shader(id: u8) -> emit::HostShader {
+        static STUB: std::sync::OnceLock<emit::HostShader> = std::sync::OnceLock::new();
+        let mut shader = STUB.get_or_init(host::stub_ps).clone();
+        shader.stage = HwStage::Cs;
+        shader.dxil = vec![id];
+        shader
+    }
+
     fn attempt(cache: &WarmedPipelines, id: u8, success: bool, millis: u64) -> PipelineCheck {
-        WarmedPipelines::check(Some(cache), HwStage::Cs, &[id], || {
+        WarmedPipelines::check(Some(cache), &sample_shader(id), || {
             (PipelineCheck::Attempted(success), Duration::from_millis(millis))
         })
     }
@@ -1128,17 +1124,39 @@ mod tests {
         let mut stats = Stats::default();
         for mode in [PrepareMode::Full, PrepareMode::Balanced] {
             let hit = mode.check_resolved(HwStage::Cs, false, None, || {
-                WarmedPipelines::check(Some(&warm), HwStage::Cs, &[8], || panic!("driver called"))
+                WarmedPipelines::check(Some(&warm), &sample_shader(8), || panic!("driver called"))
             });
             assert_eq!(hit, Reused);
             stats.record(None, hit);
         }
         assert_eq!((stats.pipelines, stats.reused_pipelines, stats.skipped), (2, 2, 0));
         assert_eq!(attempt(&warm, 12, true, 1), Attempted(true));
-        let stage = WarmedPipelines::check(Some(&warm), HwStage::Ps, &[8], || {
+        let mut different_stage = sample_shader(8);
+        different_stage.stage = HwStage::Ps;
+        let stage = WarmedPipelines::check(Some(&warm), &different_stage, || {
             (Attempted(true), Duration::ZERO)
         });
         assert_eq!(stage, Attempted(true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn identical_dxil_with_different_root_bindings_requires_a_driver_check() {
+        use PipelineCheck::{Attempted, Reused};
+        let (dir, bucket) = warm_fixture();
+        let cache = seeded(&dir, bucket);
+        for id in 0..8 {
+            assert_eq!(attempt(&cache, id, true, 1), Attempted(true));
+        }
+        let shader = sample_shader(8);
+        let mut different = shader.clone();
+        different.root_cbvs.push(3);
+        assert_eq!(shader.dxil, different.dxil);
+        assert_eq!(WarmedPipelines::check(Some(&cache), &shader, || panic!("driver called")), Reused);
+        let check = WarmedPipelines::check(Some(&cache), &different, || (Attempted(true), Duration::ZERO));
+        assert_eq!(check, Attempted(true));
+        cache.save();
+        assert_eq!(WarmedPipelines::open(&dir, bucket, None, false).prior.len(), 10);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1171,7 +1189,7 @@ mod tests {
         use PipelineCheck::Attempted;
         let (dir, bucket) = warm_fixture();
         let cache = seeded(&dir, bucket);
-        let first = WarmedPipelines::check(Some(&cache), HwStage::Cs, &[0], || {
+        let first = WarmedPipelines::check(Some(&cache), &sample_shader(0), || {
             for id in 1..11 {
                 assert_eq!(attempt(&cache, id, true, 1), Attempted(true));
             }
@@ -1220,7 +1238,7 @@ mod tests {
         }
         let journal = open(&dir);
         let result = WarmedPipelines::journaled_check(
-            Some(&cache), &journal, hash, HwStage::Cs, &[8], || panic!("driver called"),
+            Some(&cache), &journal, hash, &sample_shader(8), || panic!("driver called"),
         );
         let PipelineCheck::DeferredAfterCrash(id) = result else { panic!("{result:?}") };
         journal.consume(id);
@@ -1297,7 +1315,7 @@ mod tests {
         let unavailable = dir.join("missing");
         let cache = WarmedPipelines::open(&unavailable, bucket, None, false);
         for storage in [None, Some(&cache)] {
-            let check = WarmedPipelines::check(storage, HwStage::Cs, b"dxil", || (Attempted(true), Duration::ZERO));
+            let check = WarmedPipelines::check(storage, &sample_shader(0), || (Attempted(true), Duration::ZERO));
             assert_eq!(check, Attempted(true));
         }
         cache.save();

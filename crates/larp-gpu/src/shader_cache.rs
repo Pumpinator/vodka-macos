@@ -1126,6 +1126,17 @@ pub fn body_digest(shader: &HostShader) -> u64 {
     digest_body_bytes(&encode_body(shader))
 }
 
+/// Offline PSO checks must distinguish identical bytecode with different
+/// root bindings or static samplers. Include the stage and full interface
+/// in the same versioned representation used by the translation cache.
+pub fn pipeline_fingerprint(shader: &HostShader) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"vodka offline pipeline shader\0");
+    hash.update(&FORMAT.to_le_bytes());
+    hash.update(&encode_body(shader));
+    *hash.finalize().as_bytes()
+}
+
 pub fn abi_digest(shader: &HostShader) -> [u8; 32] {
     let mut abi = shader.clone();
     abi.dxil.clear();
