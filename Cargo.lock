@@ -314,6 +314,7 @@ dependencies = [
  "opus-pure",
  "tracing",
  "windows",
+ "windows-core",
  "windows-sys",
  "zlib-rs",
 ]
