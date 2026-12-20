@@ -1884,6 +1884,7 @@ pub(crate) fn read_records_table_batch(table: u64, entries: &[u32], index_mask: 
     read_records_batch(
         entries,
         out,
+        direct_records(),
         |&entry| table.checked_add(u64::from(entry & index_mask) * 32).unwrap_or(0),
         read_words::<8>,
     );
@@ -1894,22 +1895,46 @@ pub(crate) fn read_records_table_batch(table: u64, entries: &[u32], index_mask: 
 #[inline]
 pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
     assert_eq!(handles.len(), out.len());
-    read_records_batch(handles, out, |&handle| handle, read_words::<8>);
+    read_records_batch(handles, out, direct_records(), |&handle| handle, read_words::<8>);
 }
 
-/// Share one acquire fence across up to 32 independent snapshots. As in
+#[inline]
+fn direct_records() -> bool {
+    static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DIRECT.get_or_init(|| {
+        std::env::var("LARP_MACOS_DIRECT_RECORDS").as_deref() == Ok("1") && larp_core::host::on_macos()
+    })
+}
+
+/// The default shares one acquire fence across up to 32 snapshots. As in
 /// `read_striped`, each record is coherent, not necessarily from one instant
 /// across the table. Keep the load injectable for atomic writer-race tests.
 #[inline]
 fn read_records_batch<T>(
     entries: &[T],
     out: &mut [[u64; 4]],
+    direct: bool,
     handle_of: impl Fn(&T) -> u64,
     mut read: impl FnMut(u64) -> [u32; 8],
 ) {
     use std::sync::atomic::Ordering;
     const CHUNK: usize = 32;
     debug_assert_eq!(entries.len(), out.len());
+    // On CrossArch, building the 32-entry retry list and walking it twice
+    // costs more than validating each small descriptor read in place. Keep
+    // the same writer checks and retry even when an address is repeated.
+    if direct {
+        for (entry, words) in entries.iter().zip(out) {
+            let handle = handle_of(entry);
+            *words = if handle == 0 || handle > u64::MAX - 31 {
+                [0; 4]
+            } else {
+                // SAFETY: eight u32s and four u64s have identical size and validity.
+                unsafe { std::mem::transmute(read_striped(handle, || read(handle))) }
+            };
+        }
+        return;
+    }
     let mut pending = [(0, &STRIPE[0].0, 0); CHUNK];
     for (entries, out) in entries.chunks(CHUNK).zip(out.chunks_mut(CHUNK)) {
         let batch = &mut pending[..entries.len()];
@@ -2463,6 +2488,9 @@ mod placed_view_tests {
             out.fill([u64::MAX; 4]);
             read_records_handles(&handles, &mut out);
             assert_eq!(out, expected);
+            out.fill([u64::MAX; 4]);
+            read_records_batch(&handles, &mut out, true, |&h| h, read_words::<8>);
+            assert_eq!(out, expected);
         }
         // Missing slots use the caller's zero sentinel. Invalid ranges must
         // never wrap into a low address or leave an old scratch value behind.
@@ -2480,6 +2508,9 @@ mod placed_view_tests {
         }
         read_records_handles(&[0, table, u64::MAX], &mut out);
         assert_eq!(out, [[0; 4], slots.0[0], [0; 4]]);
+        out.fill([1; 4]);
+        read_records_batch(&[0, table, u64::MAX], &mut out, true, |&h| h, read_words::<8>);
+        assert_eq!(out, [[0; 4], slots.0[0], [0; 4]]);
         read_records_table_batch(u64::MAX - 15, &[0, 1, 2], u32::MAX, &mut out);
         assert_eq!(out, [[0; 4]; 3]);
         out.fill([1; 4]);
@@ -2489,6 +2520,11 @@ mod placed_view_tests {
 
     #[test]
     fn read_records_table_batch_retries_on_concurrent_writer_in_any_stripe() {
+        check_concurrent_records(false);
+        check_concurrent_records(true);
+    }
+
+    fn check_concurrent_records(direct: bool) {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
         // Exercise the production batching and fallback protocol with atomic
@@ -2512,7 +2548,7 @@ mod placed_view_tests {
                 overlap.wait();
             });
             let mut reads = 0;
-            read_records_batch(&entries, &mut out, handle, |h| {
+            read_records_batch(&entries, &mut out, direct, handle, |h| {
                 let i = ((h - table) / 32) as usize;
                 if i == 43 {
                     reads += 1;
@@ -2538,7 +2574,7 @@ mod placed_view_tests {
                 });
             }
             for _ in 0..100_000 {
-                read_records_batch(&entries, &mut out, handle, |h| {
+                read_records_batch(&entries, &mut out, direct, handle, |h| {
                     let slot = &slots[((h - table) / 32) as usize];
                     std::array::from_fn(|j| slot[j].load(Relaxed))
                 });

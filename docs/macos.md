@@ -1005,6 +1005,12 @@ use separate pools when asynchronous compute is active. Queues now
 register their first pending fence wait, and delayed signals keep the
 fence alive until completion.
 
+With `--play`, set `LARP_MACOS_DIRECT_RECORDS=1` to test reading descriptor
+records one at a time on CrossArch. Each 32-byte record still checks for a
+concurrent writer and retries if needed. This avoids building a temporary
+list of counters. It does not change the shader cache. Leave it unset for
+the default batched reads. Compare the same warm route with tracing off.
+
 Use `LARP_THIN_TRACE_MS=3` to log submissions that take at least 3 ms.
 With `--play`, both the priority and trace settings pass through to the
 game. Probes and paired translator comparisons ignore them. In
