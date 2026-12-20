@@ -17408,6 +17408,20 @@ fn hitch_copy_samples_straddle_the_second_counter_reset() {
     assert_eq!(copies.sample([5, 6]), [5, 6]);
 }
 
+// Use the same successful presents as the macOS rate log. A missed
+// generated frame must not make the caption claim a fixed 2x output rate.
+fn macos_caption(fps: f64, ms: f64, draws: f64, presents: Option<f64>) -> String {
+    let output = presents.map_or_else(String::new, |rate| format!(" ({rate:.0})"));
+    format!("Vodka MacOS {fps:.0} fps{output} {ms:.1} ms/frame {draws:.0} draws/frame")
+}
+
+#[test]
+fn macos_caption_distinguishes_native_and_generated_rates() {
+    assert_eq!(macos_caption(30.0, 33.4, 20.0, Some(59.9)), "Vodka MacOS 30 fps (60) 33.4 ms/frame 20 draws/frame");
+    assert_eq!(macos_caption(27.8, 36.0, 5.0, Some(52.1)), "Vodka MacOS 28 fps (52) 36.0 ms/frame 5 draws/frame");
+    assert_eq!(macos_caption(30.0, 33.4, 20.0, None), "Vodka MacOS 30 fps 33.4 ms/frame 20 draws/frame");
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -17569,7 +17583,9 @@ impl Meter {
         // Read the fence counters once for both F9 and the Mac log. They
         // describe submitted work, not GPU execution or display timings.
         let clock_ms = CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
-        if larp_core::host::on_macos() {
+        let macos = larp_core::host::on_macos();
+        let mut generated_output = None;
+        if macos {
             if HEAP_SCATTER.get().is_some_and(Option::is_some) {
                 let [ranges, dispatches, bytes] = MAC_SCATTER.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
                 tracing::info!(ranges, dispatches, bytes, frames = self.frames, "macOS heap scatter");
@@ -17577,6 +17593,8 @@ impl Meter {
             let real = MAC_REAL.swap(0, Ordering::Relaxed);
             let generated = MAC_GENERATED.swap(0, Ordering::Relaxed);
             let seconds = elapsed.as_secs_f64();
+            let present_fps = (real + generated) as f64 / seconds;
+            generated_output = (generated > 0).then_some(present_fps);
             let phases = std::mem::take(&mut self.phase_us);
             let avg_ms = |slot: usize| phases[slot] as f64 / 1e3 / frames;
             // The rolling interval report spans several rate samples. Count
@@ -17585,7 +17603,7 @@ impl Meter {
             let hitches = |limit| recent.iter().filter(|&&us| us > limit).count() as u64;
             tracing::info!(
                 render_fps = format_args!("{fps:.2}"),
-                present_fps = format_args!("{:.2}", (real + generated) as f64 / seconds),
+                present_fps = format_args!("{present_fps:.2}"),
                 generated_fps = format_args!("{:.2}", generated as f64 / seconds),
                 real, generated, frames = self.frames, seconds,
                 dxr_builds_recorded = MAC_DXR_BUILDS.swap(0, Ordering::Relaxed),
@@ -17945,17 +17963,20 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let mut text: Vec<u16> = if macos {
+            macos_caption(fps, ms, draws, generated_output).encode_utf16().collect()
+        } else {
+            let caption = self.caption.get_or_insert_with(|| {
+                // The window's own text, read without a message.
+                let mut buffer = vec![0u16; 512];
+                // SAFETY: a window handle and a buffer of that length.
+                let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
+                buffer.truncate(n.max(0) as usize);
+                buffer
+            });
+            let stats = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+            caption.iter().copied().chain(stats.encode_utf16()).collect()
+        };
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
