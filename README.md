@@ -49,6 +49,10 @@ the x64 Wine dependencies below, then `./start-macos.sh --play` for CrossArch.
 The `--setup-crossarch` shortcut and placing the app next to the launcher
 are specific to the preview ZIP.
 
+On `main`, you can also [try ARM64EC on CrossArch](#optional-arm64ec-on-crossarch)
+to run selected CPU tasks natively on Apple silicon. The standard launcher
+keeps these operations in the x64 executable.
+
 For the standard x64 Wine route, install the same build tools and VODKA,
 then install [CrossOver for Mac](https://www.codeweavers.com/crossover/download).
 Run `./start-macos.sh --quick-start`. If your Wine installation lacks
@@ -324,6 +328,7 @@ at native 720p with MetalFX 2×, F9, sound and Apple controller input.
 | `--output 1080p` or `--output 4k` | Upscale 1280×720 to the selected resolution. The game HUD renders at 4K. |
 | `--vsync` | Synchronize presentation and disable tearing. |
 | `--prewarm` | Run full shader and pipeline preparation. The comparison launcher otherwise uses selective prewarming. |
+| `--arm64ec` | Use the [optional native DLL](#optional-arm64ec-on-crossarch) with CrossArch and `--play` or `--run`. |
 | `--draw-history DIR` | Use draw and quad lists from an earlier runtime's pipelines directory as read-only scheduling hints. |
 
 The play prefix has its own executable, bindings and mods folder. **Progress
@@ -337,6 +342,43 @@ for eight consecutive frames of 80 ms or less without a pipeline wait,
 an empty compiler queue and at least 4 GiB of memory headroom. The request
 can expire without doing any work. The play log records each admission
 as `pipelines: live prewarm queued`. Comparison runs ignore requests.
+
+### Optional ARM64EC on CrossArch
+
+The ARM64EC DLL runs large texture tiling and detiling jobs, descriptor
+layout decoding and zlib decompression as native ARM64 code. CrossArch
+still translates the x64 game, and D3DMetal handles graphics.
+
+Start with a [working main branch setup](#using-the-main-branch-or-rosetta).
+If you updated an older checkout, rebuild once with `./start-macos.sh --setup`.
+Download [LLVM-MinGW for macOS](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202),
+extract it and point `VODKA_LLVM_MINGW` at the folder containing `bin/`.
+Run these commands from the repository root with the game closed.
+
+```sh
+VODKA_LLVM_MINGW="/path/to/llvm-mingw" tools/macos/arm64ec/build.sh
+tools/macos/arm64ec/check.sh
+./start-macos.sh --compare-runtime crossarch --thread-qos --vsync --output 1080p --play --arm64ec
+```
+
+Look for `ARM64EC enabled` in the play log under
+`~/.cache/vodka-macos/translator-comparison/.play/crossarch-ec/`.
+This command uses **your regular story save**, a separate shader cache and
+selective prewarming. Add `--prewarm` for full prewarming. Omit `--arm64ec`
+to return to standard CrossArch. For tests with copied saves, follow the
+[ARM64EC comparison guide](tools/macos/arm64ec/README.md).
+
+**M5 Pro playtest, December 20, 2026.** The game reached its **30 native FPS**
+cap during play. Over five minutes from the first generated frame, it
+averaged **27.5 native FPS** and **53.9 successful presents/s** including
+generated frames. The median of the one-second render samples was **29.6 FPS**.
+Four frame intervals exceeded 250 ms, including two over one second.
+
+The Mac had 48 GB of memory and ran macOS 27.2.1. This Series S run used
+hardware ray tracing, VSync, [FSR 4.1.1 Full Reduced Grid](docs/macos.md#experimental-fsr-4)
+to upscale 1280×720 to 1920×1080, and MetalFX 2× frame generation. FSR 4
+requires separate installation and selection. Measuring the DLL’s effect
+requires a second run on the same route with the DLL disabled.
 
 ### Compare with Rosetta 2
 
@@ -363,6 +405,9 @@ in each `game.log`. Check for successful MetalFX interpolation in both logs.
 Present rates count successful calls and can differ from the display refresh rate.
 
 ### Gameplay results on one M5 Pro
+
+These earlier 720p runs used the standard x64 executable without ARM64EC.
+The [1080p playtest](#optional-arm64ec-on-crossarch) used different settings.
 
 Three runs on the same M5 Pro with 48 GB and macOS 27.2.1 covered about
 three minutes of movement and camera rotation each. All used Series S at
