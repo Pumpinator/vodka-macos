@@ -20,6 +20,7 @@ HOME = setup.HOME
 PROFILE = "macdev"
 BINARY = ROOT / "target/x86_64-pc-windows-gnullvm" / PROFILE / "vodka.exe"
 CROSS = "crossarch"
+KERNELS = ROOT / "target/macos/arm64ec/vodka_arm64ec.dll"
 DLL = "libcrossarchitecture.dll"
 SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
                 LARP_RT="hardware", LARP_RT_MISS="faulting", LARP_FRAME_RATE="30",
@@ -137,6 +138,8 @@ def main(argv=None):
                         help="request MetalSharp Wine's user-initiated thread QoS for both sides of a pair")
     parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
+    parser.add_argument("--arm64ec", action="store_true",
+                        help="use the experimental native batch DLL with CrossArch")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -148,6 +151,12 @@ def main(argv=None):
     mode.add_argument("--play", action="store_true",
                       help="play with your regular save, sound and controller in a private Wine prefix")
     args = parser.parse_args(argv)
+    if args.arm64ec:
+        if args.translator != CROSS or not (args.play or args.run):
+            parser.error("--arm64ec requires crossarch and --play or --run")
+        if not KERNELS.is_file():
+            raise ValueError("Build the ARM64EC DLL with tools/macos/arm64ec/build.sh first.")
+    variant = "crossarch-ec" if args.arm64ec else args.translator
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
     fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play else {}
@@ -211,6 +220,8 @@ def main(argv=None):
         with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as binary:
             if binary.find(b"VODKA_COMPARE_TRANSLATOR") < 0:
                 raise ValueError("Rebuild with ./start-macos.sh --setup for in-process translator checks.")
+            if args.arm64ec and binary.find(b"VODKA_ARM64EC") < 0:
+                raise ValueError("Rebuild the macdev executable with ARM64EC support first.")
             if history and binary.find(b"LARP_MACOS_DRAW_HISTORY") < 0:
                 raise ValueError("Rebuild with ./start-macos.sh --setup for draw history support.")
         game = setup.resolve_game(saved["game"], interactive=False)
@@ -220,10 +231,10 @@ def main(argv=None):
                         d3dmetal=setup.digest(lib/"external/D3DMetal.framework/Versions/A/D3DMetal"),
                         fxc=setup.digest(fxc), settings={**SETTINGS, **overrides})
         if args.play:
-            home = base/".play"/args.translator
+            home = base/".play"/variant
         else:
             pair = base/args.run
-            home = pair_home(pair, args.translator, manifest, HOME/"data")
+            home = pair_home(pair, variant, manifest, HOME/"data")
     else:
         home = base/".probes"/args.translator
 
@@ -245,6 +256,17 @@ def main(argv=None):
         shutil.copy2(BINARY, staged)
         if setup.digest(staged) != manifest["binary"]:
             raise ValueError("Shared build changed during the probe. Retry with the finished build.")
+        if args.arm64ec:
+            # The x64 control and candidate share the same binary and seed.
+            # Keep the native module and its identity in the candidate only.
+            dll = Path(temp)/KERNELS.name
+            shutil.copy2(KERNELS, dll)
+            digest = setup.digest(dll)
+            if digest != setup.digest(KERNELS):
+                raise ValueError("ARM64EC DLL changed during staging. Retry after building.")
+            dll.replace(private_bin/KERNELS.name)
+            (home/"arm64ec.sha256").write_text(digest + "\n")
+            env["VODKA_ARM64EC"] = "1"
         staged.replace(private_bin/"vodka.exe")
     (private_bin/"nvngx_dlss.dll").touch(exist_ok=True)
     env["VODKA_COMPARE_BIN"] = str(private_bin)
@@ -292,7 +314,7 @@ def main(argv=None):
     else:
         shutil.copytree(pair/"seed", home/"data")
         log = home/"game.log"
-    print(f"Recording {args.translator} to {log}", flush=True)
+    print(f"Recording {variant} to {log}", flush=True)
     monitor = args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1"
     with log.open("xb") as stream, host_pressure.monitor(log, monitor):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-s", str(game),

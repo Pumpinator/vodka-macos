@@ -12,6 +12,7 @@ name = "vodka"
 path = "src/main.rs"
 
 [dependencies]
+larp-arm64ec.workspace = true
 larp-core.workspace = true
 larp-pe.workspace = true
 larp-loader.workspace = true

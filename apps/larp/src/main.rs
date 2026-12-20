@@ -299,6 +299,11 @@ fn main() -> Result<()> {
             "requested {expected} but observed {observed} in the game process"
         );
     }
+    if std::env::var_os("VODKA_ARM64EC").is_some_and(|v| v == "1") {
+        anyhow::ensure!(larp_core::host::on_crossarch(), "ARM64EC kernels require CrossArch");
+        larp_arm64ec::enable().map_err(|e| anyhow::anyhow!("loading vodka_arm64ec.dll: {e}"))?;
+        tracing::info!("ARM64EC enabled for texture bands, zlib and descriptor batches");
+    }
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(

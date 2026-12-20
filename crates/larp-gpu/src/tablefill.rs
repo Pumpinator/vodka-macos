@@ -187,6 +187,20 @@ fn decode(header: Layout, words: &[[u8; 4]], out: &mut Vec<u32>) -> u32 {
     let start = out.len();
     out.reserve(len);
     let mut spare = &mut out.spare_capacity_mut()[..len];
+    // Cross the ABI once for a large descriptor layout. An out-of-range
+    // index must still go through the same ordered compaction as x64.
+    const _: () = assert!(SRV == 0 && UAV == 1 && CBV == 2 && CLASS_SHIFT == 16);
+    if len >= 64 && let Some(api) = larp_arm64ec::kernels()
+        && let Some(highest) = api.decode(words, runs, spare)
+    {
+        if highest < count {
+            // SAFETY: decode initialized the entire reserved prefix.
+            unsafe { out.set_len(start + len) };
+        } else {
+            append_valid_entries(words, count, runs, out);
+        }
+        return count;
+    }
     let mut remaining = words;
     let mut highest = 0;
     for (class, n) in [SRV, UAV, CBV].into_iter().zip(runs) {

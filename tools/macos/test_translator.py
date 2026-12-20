@@ -105,6 +105,13 @@ class Comparison(unittest.TestCase):
             t.main(["crossarch", "--wine", str(app.parent)])
         self.assertIsNone(t.setup.metal_version(lib))
 
+    def test_arm64ec_requires_explicit_crossarch_launch(self):
+        for args in [["rosetta", "--play"], ["crossarch", "--probe"]]:
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                t.main([*args, "--arm64ec"])
+        with patch.object(t, "KERNELS", self.root/"missing.dll"), self.assertRaisesRegex(ValueError, "build.sh"):
+            t.main(["crossarch", "--arm64ec", "--run", "test"])
+
     def test_launch_uses_verified_prefix_and_snapshot(self):
         binary = self.root/"vodka.exe"
         binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR")
@@ -158,6 +165,23 @@ class Comparison(unittest.TestCase):
             self.assertNotIn("LARP_MACOS_OVERLAP_PREWARM", env)
             self.assertEqual(env["VODKA_SWITCH_PAD"], "0")
 
+            dll = self.root/"vodka_arm64ec.dll"
+            dll.write_bytes(b"native")
+            with patch.object(t, "KERNELS", dll):
+                args = ["crossarch", "--wine", "arm", "--thread-qos", "--run", "test"]
+                with self.assertRaisesRegex(ValueError, "Rebuild the macdev"):
+                    t.main([*args, "--arm64ec"])
+                binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+                with patch.dict(os.environ, VODKA_ARM64EC="1"):
+                    t.main(args)
+                self.assertNotIn("VODKA_ARM64EC", run.call_args.kwargs["env"])
+                t.main([*args, "--arm64ec"])
+                candidate = home.parent/"crossarch-ec"
+                self.assertEqual(run.call_args.kwargs["env"]["VODKA_ARM64EC"], "1")
+                self.assertEqual((candidate/"bin"/dll.name).read_bytes(), b"native")
+                self.assertEqual((candidate/"arm64ec.sha256").read_text().strip(), "digest")
+                self.assertEqual((candidate/"data/save").read_bytes(), b"save")
+                self.assertFalse((home.parent/"crossarch/bin"/dll.name).exists())
             for output, size, scale in [("4k", "3840x2160", "0.33333334"),
                                         ("1080p", "1920x1080", "0.66666667"),
                                         ("720p", "1280x720", "1.0")]:
