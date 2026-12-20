@@ -1006,15 +1006,31 @@ register their first pending fence wait, and delayed signals keep the
 fence alive until completion.
 
 Use `LARP_THIN_TRACE_MS=3` to log submissions that take at least 3 ms.
-If a single chunk takes most of that time, add `LARP_THIN_COMMAND_MS=50`
+With `--play`, both the priority and trace settings pass through to the
+game. Probes and paired translator comparisons ignore them. In
+`hitch_report.py`, `thin_wait` covers the whole call, including translation
+the caller performs itself. When complete submission records are available,
+`logged_submissions` breaks down only calls meeting the threshold. It sums
+the caller's timers and divides by native frames in the selected window.
+`inline` covers translation on that thread and `sleep` covers time waiting
+for a worker. The last worker's timeline overlaps that wait.
+
+If a single chunk dominates the wait, add `LARP_THIN_COMMAND_MS=50`
 to identify individual commands taking at least 50 ms. This reads the
 clock for every translated command, so disable it for FPS comparisons.
+The report ranks command types by their longest individual logged call.
 The reported frame is the current frame at completion. Commands on
-separate workers can overlap each other and the caller's wait. For
-separate scheduling comparisons, `LARP_THIN_EARLY_PRIORITY=1` lets workers
+separate workers can overlap each other and the caller's wait.
+
+To test the cost of changing worker priorities under Wine, set
+`LARP_THIN_PRIORITY=normal-unthrottled`. This keeps the same power request
+but skips the default per-recording priority boosts. Leave thread placement
+to macOS. Disable tracing for both timed runs.
+
+For separate scheduling comparisons, `LARP_THIN_EARLY_PRIORITY=1` lets workers
 pick up work blocking the current submission between chunks, and
 `LARP_THIN_LARGEST_FIRST=1` prioritizes recordings with more outstanding
-chunks. Both are off by default. Neither changes the GPU submission order.
+chunks. Both are on by default. Neither changes the GPU submission order.
 Wine list and pipeline workers reserve 64 MiB of stack address space per
 thread by default. `LARP_WORKER_STACK_MB=0` restores Rust's default.
 

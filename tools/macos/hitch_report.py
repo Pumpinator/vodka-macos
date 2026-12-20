@@ -18,6 +18,9 @@ import host_pressure
 
 HITCH = "hitch: frame interval exceeded threshold"
 STALL = "pipeline: stall on draw/dispatch"
+SUBMIT = "deferred lists: submission time on the calling thread"
+COMMAND = "deferred lists: slow command"
+SUBMIT_TIMERS = ("total", "closed", "inline", "sleep", "other")
 SPACING = "macOS 2x Present spacing"
 RATE = "macOS frame rates "
 FIELDS = re.compile(r'(\w+)="?([\w.-]+)')
@@ -61,7 +64,7 @@ def window(lines, start, seconds, until=None):
             if RATE in line:
                 current = dict(FIELDS.findall(line))
             else:
-                for tag in (HITCH, STALL, SPACING):
+                for tag in (HITCH, STALL, SPACING, SUBMIT, COMMAND):
                     if tag in line:
                         when = timestamp(line.split()[0])
                         if when >= start:
@@ -109,8 +112,28 @@ def analyze(lines, start, seconds=60, until=None):
     stalls = {}
     hitches = []
     batches = []
+    # thin_wait covers the entire submission, including work the caller
+    # does itself. Only count complete caller records. The last worker's
+    # timeline overlaps the caller and adding it would double-count work.
+    submissions = 0
+    submit_us = Counter()
+    commands = {}
     for when, tag, fields in events:
-        if tag == STALL and fields.keys() >= {"key", "frame", "ms", "kind"}:
+        if tag == SUBMIT:
+            values = [fields.get(k + "_us", "") for k in SUBMIT_TIMERS]
+            if all(v.isdecimal() for v in values):
+                submissions += 1
+                submit_us.update(dict(zip(SUBMIT_TIMERS, map(int, values))))
+        elif tag == COMMAND:
+            name = fields.get("command")
+            elapsed = fields.get("elapsed_us", "")
+            if name and elapsed.isdecimal():
+                # Workers run concurrently. Rank individual spikes without
+                # claiming their sum would be saved by moving code to ARM64.
+                command = commands.setdefault(name, dict(command=name, count=0, max_us=0))
+                command["count"] += 1
+                command["max_us"] = max(command["max_us"], int(elapsed))
+        elif tag == STALL and fields.keys() >= {"key", "frame", "ms", "kind"}:
             key = fields["key"]
             entry = stalls.setdefault(key, dict(key=key, kind=fields["kind"], frames=set(), max_ms=0))
             entry["frames"].add(fields["frame"])
@@ -137,10 +160,17 @@ def analyze(lines, start, seconds=60, until=None):
         spacing = dict(pairs=pairs, worst_ms=max(int(b["worst_midpoint_us"]) for b in batches) / 1000,
                        mean_ms=round(sum(int(b["pairs"]) * int(b["mean_midpoint_us"]) for b in batches)
                                      / pairs / 1000, 3))
+    logged_submissions = None
+    if submissions:
+        logged_submissions = dict(count=submissions, ms_per_frame={
+            k: round(submit_us[k] / (1000 * frames), 3) for k in SUBMIT_TIMERS
+        })
     return dict(start=begin.isoformat(), end=end.isoformat(), seconds=round(duration, 6),
                 frames=frames, native_fps=round(frames / duration, 3), real_presents=real,
                 generated_presents=generated, present_fps=round((real + generated) / duration, 3),
                 dxr_builds=dxr, exact_hitches=exact, phase_avg_ms=phases or None,
+                logged_submissions=logged_submissions,
+                slow_commands=sorted(commands.values(), key=lambda c: (-c["max_us"], c["command"])),
                 logged_ge_100ms=len(hitches), with_wait_fields=len(measured),
                 pso_and_thin_over_half=len(correlated), worst_logged=hitches[:5],
                 pipeline_keys_by_kind=dict(Counter(item["kind"] for item in ranked)),
@@ -171,6 +201,12 @@ def display(report):
         print(f"Longest logged interval >=100 ms  {worst['dt_ms']} ms at {worst['when']}")
     print("Host averages in ms/frame (overlap possible)", ", ".join(
         f"{key} {v:.3f}" for key, v in (r["phase_avg_ms"] or {}).items()) or "unavailable")
+    if traced := r.get("logged_submissions"):
+        print(f"Logged submissions only ({traced['count']}, ms/frame, included in thin_wait)",
+              ", ".join(f"{key} {v:.3f}" for key, v in traced["ms_per_frame"].items()))
+    for command in r.get("slow_commands", [])[:5]:
+        print(f"Slow command {command['command']}  {command['count']} logged, "
+              f"longest {command['max_us'] / 1000:.3f} ms")
     sp = r["present_midpoint_error"]
     if sp:
         print(f"Present midpoint error across {sp['pairs']} pairs  "
