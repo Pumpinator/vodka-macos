@@ -83,6 +83,30 @@ pub(crate) struct Record {
     state: Option<Vec<u8>>,
 }
 
+// The title creates many shader pairs with byte-identical graphics state.
+// Share the immutable state (including its formatted key description), never
+// the shaders or the PSO. A small thread-local index avoids a creation lock
+// and weak references let unused states die with their last pipeline.
+#[derive(Default)]
+struct StreamStates(HashMap<Box<[u8]>, Weak<GraphicsState>>);
+
+impl StreamStates {
+    fn share(&mut self, bytes: &[u8], state: GraphicsState) -> Arc<GraphicsState> {
+        if bytes.len() > 1024 {
+            return Arc::new(state);
+        }
+        if let Some(prior) = self.0.get(bytes).and_then(Weak::upgrade) {
+            return prior;
+        }
+        if self.0.len() >= 128 {
+            self.0.clear();
+        }
+        let state = Arc::new(state);
+        self.0.insert(bytes.into(), Arc::downgrade(&state));
+        state
+    }
+}
+
 impl Record {
     pub(crate) fn new(stream: bool) -> Record {
         Record { shaders: Vec::new(), count: 0, state: stream.then(Vec::new) }
@@ -138,6 +162,20 @@ impl Record {
         state.extend_from_slice(&kind.to_le_bytes());
         state.extend_from_slice(&(data.len() as u32).to_le_bytes());
         state.extend_from_slice(&data);
+    }
+
+    pub(super) fn finish_graphics(&self, graphics: GraphicsState) -> Arc<GraphicsState> {
+        static SHARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        thread_local! {
+            static STATES: std::cell::RefCell<StreamStates> = Default::default();
+        }
+        if let Some(bytes) = self.state.as_deref()
+            && *SHARE.get_or_init(|| larp_core::host::on_macos()
+                && std::env::var("LARP_MACOS_SHARE_STATES").as_deref() == Ok("1"))
+        {
+            return STATES.with(|states| states.borrow_mut().share(bytes, graphics));
+        }
+        Arc::new(graphics)
     }
 
     fn body(&self) -> Vec<u8> {
@@ -1195,6 +1233,34 @@ mod stream_tests {
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(data);
         out
+    }
+
+    #[test]
+    fn shared_stream_states_use_all_bytes_and_keep_shader_keys_separate() {
+        let mut states = StreamStates::default();
+        let mask = |bits: u32| subobject(9, &bits.to_le_bytes());
+        let make = |states: &mut StreamStates, bytes: &[u8]| {
+            states.share(bytes, Stream::decode(bytes).unwrap())
+        };
+        let a = make(&mut states, &mask(1));
+        let b = make(&mut states, &mask(1));
+        let c = make(&mut states, &mask(2));
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert_eq!(a.describe(), Stream::decode(&mask(1)).unwrap().describe());
+        assert_ne!(a.describe(), c.describe());
+        let key = |id: u64, g: &GraphicsState| record_key(&[("pixel", format!("{id:016x}"))], Some(g));
+        assert_ne!(key(1, &a), key(2, &b));
+        assert_ne!(key(1, &a), key(1, &c));
+        drop((a, b));
+        assert!(states.0[mask(1).as_slice()].upgrade().is_none());
+        for i in 0..300 {
+            let _ = make(&mut states, &mask(i));
+        }
+        assert!(states.0.len() <= 128);
+        let large = vec![0; 1025];
+        let _ = states.share(&large, GraphicsState::default());
+        assert!(!states.0.contains_key(large.as_slice()));
     }
 
     #[test]

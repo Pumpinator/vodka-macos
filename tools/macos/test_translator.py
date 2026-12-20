@@ -126,7 +126,7 @@ class Comparison(unittest.TestCase):
                 LARP_MACOS_FAST_WAIT="spin", LARP_MACOS_STREAMING="1", LARP_BARRIER_PRUNE="1",
                 LARP_MACOS_COMPOSITE="compact", LARP_MACOS_HDR_COMPOSITE="1", LARP_HDR="1",
                 LARP_MACOS_NATIVE_F16="1", LARP_MACOS_PAGE_READS="1",
-                LARP_MACOS_HITCH_REPLAY="1", LARP_MACOS_TRACE_REPLAY="1",
+                LARP_MACOS_HITCH_REPLAY="depth", LARP_MACOS_TRACE_REPLAY="1", LARP_MACOS_SHARE_STATES="1",
                 LARP_MACOS_AUDIO_STEADY="1", LARP_MACOS_FG_COLOR_GUARD="1", LARP_METALFX_FG_GUARD="0",
                 LARP_ANISOTROPY="16", LARP_PHOTO_DIR="/Volumes/Example/My Photos", LARP_RAIN_FIX="1",
             )

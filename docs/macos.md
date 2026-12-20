@@ -1468,6 +1468,22 @@ up to 64 additional predictions per loading worker.
   `ready` at the end of queue admission. A pending pipeline can still
   finish before first use, so compare gameplay draw waits too.
 
+  For an opt-in comparison, set `LARP_MACOS_HITCH_REPLAY=depth` in
+  place of `1`. Some shader pairs are in the creation log only with
+  a different graphics state. The same background reader tries the
+  most frequent single-target depth state from at least two distinct
+  recorded stalls against the last 16,384 mesh/pixel pairs. It accepts
+  only exact previous draw keys, rechecks each resolved pipeline and
+  spends at most one slot per worker within the existing priority budget.
+  This can recover a repeat encounter. A new pipeline can still block
+  its first draw. The renderer never skips a draw to meet a deadline.
+
+  Separately, `LARP_MACOS_SHARE_STATES=1` lets pipelines on the same
+  thread share immutable graphics state when the recorded state bytes
+  match exactly. Each thread indexes up to 128 states of at most 1 KiB
+  each using weak references. Shader selection stays separate. Both
+  options are off by default and available with `--play`.
+
   Before speculative streaming work, the loader prioritizes up to eight
   recovered depth-tested pipelines per loading worker. The streaming
   log includes these jobs in `admitted` and reports their count separately
