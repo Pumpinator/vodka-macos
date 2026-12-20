@@ -24,6 +24,7 @@ SUBMIT_TIMERS = ("total", "closed", "inline", "sleep", "other")
 SPACING = "macOS 2x Present spacing"
 RATE = "macOS frame rates "
 FIELDS = re.compile(r'(\w+)="?([\w.-]+)')
+WORKER = re.compile(r'\bthread=Some\("(larp-list-\d+)"\)')
 PHASES = ("prep", "gpu_wait", "thin_wait", "frame_wait", "pso_wait", "fg")
 
 
@@ -68,7 +69,10 @@ def window(lines, start, seconds, until=None):
                     if tag in line:
                         when = timestamp(line.split()[0])
                         if when >= start:
-                            events.append((when, tag, dict(FIELDS.findall(line))))
+                            fields = dict(FIELDS.findall(line))
+                            if tag == COMMAND and (match := WORKER.search(line)):
+                                fields["worker"] = match[1]
+                            events.append((when, tag, fields))
                         break
             yield line
 
@@ -90,6 +94,27 @@ def window(lines, start, seconds, until=None):
         if complete:
             return begin, end, elapsed, rows, [e for e in events if begin < e[0] <= end]
     raise ValueError(f"Incomplete benchmark window after {elapsed:.2f}s of samples")
+
+
+def worker_overlap(edges):
+    """Estimate wall time covered by slow commands, counting each worker once."""
+    if not edges:
+        return None
+    # Worker logs can arrive out of order. At equal times process stops before
+    # starts so two adjacent calls never create a false concurrency peak.
+    active = Counter()
+    last = covered = concurrent = peak = 0
+    for when, delta, worker in sorted(edges):
+        if active:
+            covered += when - last
+            if len(active) > 1:
+                concurrent += when - last
+        active[worker] += delta
+        if not active[worker]:
+            del active[worker]
+        peak = max(peak, len(active))
+        last = when
+    return dict(covered_ms=covered / 1000, concurrent_ms=concurrent / 1000, peak_workers=peak)
 
 
 def analyze(lines, start, seconds=60, until=None):
@@ -118,6 +143,7 @@ def analyze(lines, start, seconds=60, until=None):
     submissions = 0
     submit_us = Counter()
     commands = {}
+    worker_edges = []
     for when, tag, fields in events:
         if tag == SUBMIT:
             values = [fields.get(k + "_us", "") for k in SUBMIT_TIMERS]
@@ -132,7 +158,13 @@ def analyze(lines, start, seconds=60, until=None):
                 # claiming their sum would be saved by moving code to ARM64.
                 command = commands.setdefault(name, dict(command=name, count=0, max_us=0))
                 command["count"] += 1
-                command["max_us"] = max(command["max_us"], int(elapsed))
+                elapsed_us = int(elapsed)
+                command["max_us"] = max(command["max_us"], elapsed_us)
+                if (worker := fields.get("worker")) and elapsed_us > 0:
+                    # Completion timestamps approximate the end of the timed
+                    # call. Clip commands already in flight at the left edge.
+                    stop = (when - begin) // dt.timedelta(microseconds=1)
+                    worker_edges.extend(((max(0, stop - elapsed_us), 1, worker), (stop, -1, worker)))
         elif tag == STALL and fields.keys() >= {"key", "frame", "ms", "kind"}:
             key = fields["key"]
             entry = stalls.setdefault(key, dict(key=key, kind=fields["kind"], frames=set(), max_ms=0))
@@ -170,6 +202,7 @@ def analyze(lines, start, seconds=60, until=None):
                 generated_presents=generated, present_fps=round((real + generated) / duration, 3),
                 dxr_builds=dxr, exact_hitches=exact, phase_avg_ms=phases or None,
                 logged_submissions=logged_submissions,
+                slow_worker_overlap=worker_overlap(worker_edges),
                 slow_commands=sorted(commands.values(), key=lambda c: (-c["max_us"], c["command"])),
                 logged_ge_100ms=len(hitches), with_wait_fields=len(measured),
                 pso_and_thin_over_half=len(correlated), worst_logged=hitches[:5],
@@ -204,6 +237,10 @@ def display(report):
     if traced := r.get("logged_submissions"):
         print(f"Logged submissions only ({traced['count']}, ms/frame, included in thin_wait)",
               ", ".join(f"{key} {v:.3f}" for key, v in traced["ms_per_frame"].items()))
+    if overlap := r.get("slow_worker_overlap"):
+        print(f"Estimated slow worker command coverage {overlap['covered_ms']:.3f} ms, "
+              f"including {overlap['concurrent_ms']:.3f} ms on multiple workers, "
+              f"peak {overlap['peak_workers']} workers")
     for command in r.get("slow_commands", [])[:5]:
         print(f"Slow command {command['command']}  {command['count']} logged, "
               f"longest {command['max_us'] / 1000:.3f} ms")

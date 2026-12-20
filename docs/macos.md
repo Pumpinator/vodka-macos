@@ -1021,6 +1021,10 @@ clock for every translated command, so disable it for FPS comparisons.
 The report ranks command types by their longest individual logged call.
 The reported frame is the current frame at completion. Commands on
 separate workers can overlap each other and the caller's wait.
+For named list workers, `slow_worker_overlap` estimates the wall time covered
+by logged commands and the portion with two or more workers active. It uses
+completion timestamps and durations for commands ending inside the window.
+It excludes inline work and cannot distinguish CPU work from a shared wait.
 
 To test the cost of changing worker priorities under Wine, set
 `LARP_THIN_PRIORITY=normal-unthrottled`. This keeps the same power request

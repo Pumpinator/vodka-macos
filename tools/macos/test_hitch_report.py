@@ -77,6 +77,16 @@ class HitchReport(unittest.TestCase):
             dict(command="barrier", count=1, max_us=1600), dict(command="close", count=2, max_us=1300)])
         self.assertIsNone(result["logged_submissions"])
 
+    def test_worker_overlap_counts_distinct_workers_and_clips_at_start(self):
+        def slow(when, worker, us):
+            return line(when, f'{report.COMMAND} elapsed_us={us} command="draw" thread=Some("{worker}")')
+        lines = [slow("00.003", "larp-list-3", 2000), slow("00.002", "larp-list-1", 4000),
+                 slow("00.002", "larp-list-1", 1500), slow("00.005", "larp-list-2", 2000),
+                 slow("00.006", "submitter", 6000), row("01")]
+        self.assertEqual(report.analyze(lines, self.start, 1)["slow_worker_overlap"],
+                         dict(covered_ms=5, concurrent_ms=1, peak_workers=2))
+        self.assertIsNone(report.analyze(lines[-2:], self.start, 1)["slow_worker_overlap"])
+
     def test_worker_duplicates_never_add_waits(self):
         stall = 'pipeline: stall on draw/dispatch kind="graphics_depth" '
         result = report.analyze([line("00.1", stall + "key=abc frame=5 ms=180"),
