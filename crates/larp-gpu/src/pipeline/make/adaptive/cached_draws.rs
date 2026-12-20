@@ -94,10 +94,16 @@ impl DepthHistory {
         self.pairs.push_back(record.shaders.clone());
         if hitch
             && self.seen.len() < 128
-            && self.seen.insert(key.to_owned())
+            && !self.seen.contains(key)
             && let Some(state) = record.graphics()
-            && single_target(&state)
         {
+            self.sample(key, state);
+        }
+    }
+
+    fn sample(&mut self, key: &str, state: Arc<GraphicsState>) {
+        // Exact multi-target hints must not consume the single-target sample budget.
+        if single_target(&state) && self.seen.insert(key.to_owned()) {
             self.samples
                 .entry(state.describe().to_owned())
                 .or_insert((0, state))
@@ -148,6 +154,7 @@ fn recover(
     stop: impl Fn() -> bool,
 ) -> Recovered {
     let mut stalled = VecDeque::new();
+    let mut three_target = VecDeque::new();
     let mut recent = VecDeque::new();
     let mut companions = VecDeque::new();
     let mut last_was_recent = false;
@@ -187,6 +194,10 @@ fn recover(
             // behind recorded stalls, never ahead of them.
             let bucket = match state.targets.NumRenderTargets {
                 1 if hitches.contains(&key) => &mut stalled,
+                // Only a complete creation record with both a prior draw
+                // and a successful slow compile qualifies. Never synthesize
+                // a multi-target state from a different shader pair.
+                3 if depth && hitches.contains(&key) => &mut three_target,
                 1 if !hitches.is_empty() => {
                     last_was_recent = true;
                     &mut recent
@@ -231,6 +242,11 @@ fn recover(
     }
     // Spend at most two of eight recovery slots per worker on disk
     // priority. Leave the rest for live pairs and optional six-target draws.
+    // Reserve at most two existing stall slots, newest first. The
+    // companion reservation and overall reader budget stay unchanged.
+    for draw in three_target.into_iter().take((limit / 8).min(2)).rev() {
+        stalled.push_front(draw);
+    }
     companions.extend(recent);
     let mut selected = prioritize(stalled, companions, limit / 8);
     selected.extend(records.into_iter().take(limit - selected.len()));
@@ -255,7 +271,7 @@ fn recover(
         if shaders[0].stage != "mesh" || shaders[1].stage != "pixel" {
             continue;
         }
-        let priority = single_target(&state);
+        let priority = record_depth_stall(&state, depth);
         let p = Pending::new(shaders, Some(state));
         if p.key() == key && eligible(&p) {
             if priority {
@@ -311,6 +327,77 @@ mod tests {
                 .priority
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn depth_samples_ignore_multi_target_hints() {
+        let mut history = DepthHistory::default();
+        let mut g = GraphicsState::default();
+        let format = [16u32, 55];
+        // SAFETY: the depth format subobject is its type and one u32.
+        assert!(unsafe { g.read(16, format.as_ptr().cast()) });
+        g.targets.NumRenderTargets = 3;
+        let mut state = Arc::new(g);
+        for i in 0..128 {
+            history.sample(&i.to_string(), state.clone());
+        }
+        assert!(history.seen.is_empty());
+        Arc::get_mut(&mut state).unwrap().targets.NumRenderTargets = 1;
+        history.sample("one", state.clone());
+        history.sample("one", state.clone());
+        assert!(history.common().is_none());
+        history.sample("two", state.clone());
+        assert!(Arc::ptr_eq(history.common().unwrap(), &state));
+    }
+
+    #[test]
+    #[ignore = "requires a cloned cache with a recorded three-target depth stall"]
+    fn replay_exact_three_target_stall() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VODKA_REPLAY_DIR").unwrap());
+        crate::pipeline::blobs::use_pipeline_cache(dir);
+        let mut history = created::drawn();
+        let hitches = created::hitches();
+        let key = std::env::var("VODKA_REPLAY_THREE").unwrap();
+        assert!(history.contains(&key) && hitches.contains(&key));
+        let start = Instant::now();
+        let draws = recover(history.clone(), 144, &hitches, false, true, || {
+            start.elapsed().as_secs() >= 3
+        });
+        let three: Vec<_> = draws
+            .priority
+            .iter()
+            .filter(|p| {
+                p.graphics
+                    .as_ref()
+                    .is_some_and(|g| g.targets.NumRenderTargets == 3)
+            })
+            .map(Pending::key)
+            .collect();
+        assert!(three.contains(&key.as_str()) && three.len() <= 2);
+        assert!(draws.spare.is_empty() && draws.priority.len() <= 36);
+        println!(
+            "recovered exact three-target stall in {} ms",
+            start.elapsed().as_millis()
+        );
+        let absent = |draws: Recovered| {
+            assert!(
+                draws
+                    .priority
+                    .iter()
+                    .chain(&draws.spare)
+                    .all(|p| p.key() != key.as_str())
+            );
+        };
+        absent(recover(history.clone(), 144, &hitches, true, false, || {
+            false
+        }));
+        let mut without = hitches.clone();
+        without.remove(&key);
+        absent(recover(history.clone(), 144, &without, true, true, || {
+            false
+        }));
+        history.remove(&key);
+        absent(recover(history, 144, &hitches, true, true, || false));
     }
 
     #[test]

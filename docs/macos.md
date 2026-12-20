@@ -1491,6 +1491,10 @@ up to 64 additional predictions per loading worker.
   recorded stalls against the last 16,384 mesh/pixel pairs. It accepts
   only exact previous draw keys, rechecks each resolved pipeline and
   spends at most one slot per worker within the existing priority budget.
+  In the same mode, a successful three-target depth draw that waits at
+  least 500 ms also leaves a hint. The next launch gives at most two
+  existing stall slots to exact three-target records with a matching
+  draw and hint. These never supply a state for a different shader pair.
   This can recover a repeat encounter. A new pipeline can still block
   its first draw. The renderer never skips a draw to meet a deadline.
 

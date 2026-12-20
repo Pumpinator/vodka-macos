@@ -592,6 +592,13 @@ pub(super) fn single_target(g: &GraphicsState) -> bool {
     g.targets.NumRenderTargets == 1 && g.is_depth_tested_geometry()
 }
 
+// A successful three-target draw could repeatedly stall for over half a
+// second without ever leaving a hitch hint. Only the opt-in disk reader
+// can reuse this exact state. Do not widen single_target() for predictions.
+pub(super) fn record_depth_stall(g: &GraphicsState, depth: bool) -> bool {
+    single_target(g) || (depth && g.targets.NumRenderTargets == 3 && g.is_depth_tested_geometry())
+}
+
 // Snapshot references under the lock and build the index after releasing it.
 fn recovery_inputs<'a>(
     map: &HashMap<String, Arc<Pending>>,
@@ -952,6 +959,12 @@ mod tests {
             crate::pipeline::shader("mesh", b"test replay mesh"),
             crate::pipeline::shader("pixel", b"test replay pixel"),
         ];
+        assert!(record_depth_stall(&state(1), false));
+        assert!(!record_depth_stall(&state(3), false));
+        assert!(record_depth_stall(&state(3), true));
+        assert!(!single_target(&state(3)));
+        assert!(!record_depth_stall(&state(6), true));
+        assert!(!record_depth_stall(&state(0), true));
         let live = Arc::new(Pending::new(shaders.clone(), Some(state(6))));
         let late = Pending::new(shaders.clone(), Some(state(1)));
         let shadow = Pending::new(shaders, Some(state(0)));

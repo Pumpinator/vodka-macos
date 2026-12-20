@@ -1223,8 +1223,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         if larp_core::host::on_macos() && !p.computes() && !p.lasting() && !bulk_building() {
             if waited >= Duration::from_millis(500)
                 && p.base.is_none()
-                && p.graphics.as_deref().is_some_and(adaptive::single_target)
                 && matches!(p.made.get(), Some(Some(_)))
+                && p.graphics.as_deref().is_some_and(|g| {
+                    adaptive::record_depth_stall(g, std::env::var("LARP_MACOS_HITCH_REPLAY").as_deref() == Ok("depth"))
+                })
             {
                 super::created::note_hitch(p.key());
             }
