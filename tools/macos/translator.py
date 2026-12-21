@@ -186,6 +186,8 @@ def main(argv=None):
     parser.add_argument("--gptk", help="GPTK 4 beta 4 redist/lib or containing directory")
     parser.add_argument("--output", choices=tuple(setup.OUTPUT_SIZES), default="720p",
                         help="Series S output size, keeping the internal resolution at 1280x720")
+    parser.add_argument("--series-x", action="store_true",
+                        help="Series X at native 1080p, hardware RT, 30 FPS cap and frame generation off")
     parser.add_argument("--vsync", action="store_true",
                         help="synchronize presentation and disable tearing instead of refresh pacing")
     parser.add_argument("--thread-qos", action="store_true",
@@ -201,7 +203,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check files only (default)")
     mode.add_argument("--probe", action="store_true", help="test translation and D3D12 without the game")
-    mode.add_argument("--run", metavar="PAIR", help="launch one side of a named Series S comparison")
+    mode.add_argument("--run", metavar="PAIR", help="launch one side of a named comparison")
     mode.add_argument("--play", action="store_true",
                       help="play with your regular save, sound and controller in a private Wine prefix")
     args = parser.parse_args(argv)
@@ -211,9 +213,15 @@ def main(argv=None):
         if not KERNELS.is_file():
             raise ValueError("Build the ARM64EC DLL with ./start-macos.sh --setup-crossarch first.")
     variant = "crossarch-ec" if args.arm64ec else args.translator
+    if args.series_x:
+        if not (args.play or args.run) or args.output != "1080p":
+            parser.error("--series-x requires --output 1080p and --play or --run")
+        if (args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src:
+            parser.error("Use --fsr4 off for the native Series X measurement")
+        variant += "-x1080"
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
-    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play else {}
+    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play and not args.series_x else {}
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")
     history = None
@@ -241,6 +249,11 @@ def main(argv=None):
     if args.output != "720p":
         overrides.update(LARP_RESOLUTION=setup.OUTPUT_SIZES[args.output],
                          LARP_UPSCALER_SCALE=setup.SERIES_S_SCALES[args.output])
+    if args.series_x:
+        # Use the temporal scaler as 1:1 AA. Never count interpolated frames
+        # or inherit a saved FSR mode when measuring native Series X.
+        overrides.update(LARP_UPSCALER="dlss", LARP_UPSCALER_SCALE="1.0", LARP_FRAME_GENERATION="off",
+                         LARP_FRAME_RATE="30", LARP_RT="hardware")
     if args.vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
@@ -268,6 +281,9 @@ def main(argv=None):
     # setup.runtime stages private links without editing the selected application.
     env = settings(home, args.translator, setup.runtime(wine, lib, home=home), lib)
     env.update(overrides)
+    if args.play and args.translator == CROSS and os.getenv("LARP_MACOS_AUDIO_FOLLOW_DEFAULT") == "1":
+        import audio_follow
+        audio_follow.enable(env, home, wine)
     if args.thread_qos:
         print("Requesting WINE_THREAD_QOS=1 (requires Wine support)", flush=True)
     evidence = probe(env)
@@ -311,6 +327,8 @@ def main(argv=None):
                 "LARP_HDR", "LARP_MACOS_HDR_COMPOSITE",
                 "LARP_MACOS_DIRECT_RECORDS", "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
                 "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY", "LARP_MACOS_SHARE_STATES",
+                "LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_NATIVE_PREWARM",
+                "LARP_MACOS_FSR4_INLINE",
                 "LARP_THIN_PRIORITY", "LARP_THIN_TRACE_MS", "LARP_THIN_COMMAND_MS",
                 "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD", "LARP_METALFX_FG_GUARD",
             ):
@@ -343,7 +361,7 @@ def main(argv=None):
     print(f"Starting {variant}. If the game stops, check this log: {log}", flush=True)
     monitor = args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1"
     with log.open("xb") as stream, host_pressure.monitor(log, monitor):
-        subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-s", str(game),
+        subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-x" if args.series_x else "series-s", str(game),
                         "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
                        stderr=subprocess.STDOUT, check=True)
 

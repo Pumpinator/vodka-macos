@@ -171,6 +171,7 @@ pub(crate) fn shed_dxil() {
             freed += bytes;
         }
     }
+    host::shared_pso::trim();
     if count > 0 {
         tracing::info!(count, freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)), "shader translations: shed DXIL blobs after warmup (reloaded from shader cache on demand)");
     }
@@ -1619,6 +1620,7 @@ pub(crate) fn prepare_host() {
 /// (`blobs::end`), and the title's creations the lists on disk lack
 /// (`created::save`).
 pub fn save_pipeline_cache() {
+    make::first_use::checkpoint();
     blobs::end();
     blobs::save_created();
 }

@@ -41,6 +41,7 @@ use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
 mod prebind;
+pub(super) mod first_use;
 
 /// Startup preload priority tiers for graphics pipelines kept resident in RAM.
 const TIER_NONE: u8 = 0;
@@ -369,6 +370,7 @@ pub(crate) struct Pending {
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
     asked: AtomicU64,
+    make_ms: std::sync::atomic::AtomicU32,
     /// It was made with nothing asking for it and released
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
@@ -426,6 +428,7 @@ impl Pending {
             made: OnceLock::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
+            make_ms: std::sync::atomic::AtomicU32::new(0),
             warmed: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
@@ -449,6 +452,7 @@ impl Pending {
             made: OnceLock::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
+            make_ms: std::sync::atomic::AtomicU32::new(0),
             warmed: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
@@ -566,6 +570,7 @@ impl Pending {
             expected.as_deref().is_some_and(super::blobs::on_disk),
         );
         let skip = decision == super::manifest::Warm::Skip;
+        let compile = first_use::timer();
         let warmed = warm_or_make(
             skip,
             || {
@@ -608,6 +613,9 @@ impl Pending {
             notify_done();
             return;
         };
+        if let Some(start) = compile {
+            self.make_ms.store(start.elapsed().as_millis().min(5000) as u32, Ordering::Relaxed);
+        }
         let compute = made.is_some() && is_compute;
         let keep = made.is_none() || compute || keep_preload || {
             let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -997,6 +1005,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 if !p.computes() {
                     super::created::note_drawn(&p.key);
+                    first_use::record(p, frame, Duration::ZERO);
                     adaptive::first_draw(p);
                 }
                 if let Some(base) = &p.base {
@@ -1015,6 +1024,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let _ = p.evidence.requested_at.set(Instant::now());
         if !p.computes() {
             super::created::note_drawn(&p.key);
+            first_use::record(p, frame, Duration::ZERO);
             adaptive::first_draw(p);
         }
         if let Some(base) = &p.base {
@@ -1218,6 +1228,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     let waited = started.elapsed();
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
+        if !p.computes() { first_use::record(p, frame, waited); }
         // A window close can bypass the title's final cache save. Preserve
         // the exact key already recorded by ready() for the next launch.
         if larp_core::host::on_macos() && !p.computes() && !p.lasting() && !bulk_building() {
@@ -1972,6 +1983,7 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
     set_worker_phase(&HOLD, true);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(move || {
         let _listing = listing;
+        first_use::load();
         let began = Instant::now();
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
@@ -2066,21 +2078,24 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
                 variants += u64::from(queue(&q));
             }
         };
-        if lazy {
-            for p in resolved {
-                let (_, variant) = drawn_history(p.key(), drawn_keys, with_variant);
+        // A late record can select an earlier pipeline. Share the same
+        // allocation for variant discovery and optional first-use ranking.
+        // Without either, keep admitting jobs as the list streams in.
+        if first_use::has_history() || (!lazy && !with_variant.is_empty()) {
+            let mut pending: Vec<_> = resolved.collect();
+            first_use::order(&mut pending);
+            for p in pending {
+                let variant = if lazy {
+                    drawn_history(p.key(), drawn_keys, with_variant).1
+                } else {
+                    !target_sets.is_empty()
+                        && p.graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()))
+                };
                 enqueue(p, variant);
             }
-        } else if with_variant.is_empty() {
-            resolved.for_each(|p| enqueue(p, false));
         } else {
-            // A late record can select an earlier pipeline. Consume the list
-            // into shared handles, releasing its shader names as we go, then
-            // queue bases and variants in the original order.
-            let pending: Vec<_> = resolved.collect();
-            for p in pending {
-                let variant = !target_sets.is_empty()
-                    && p.graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
+            for p in resolved {
+                let variant = lazy && drawn_history(p.key(), drawn_keys, with_variant).1;
                 enqueue(p, variant);
             }
         }
@@ -2514,12 +2529,18 @@ fn progress(baseline: ProgressCounts) {
         let mut empty_since: Option<Instant> = None;
         let mut shown = None;
         let mut tail = adaptive::LoadingTail::default();
+        first_use::load();
+        let mut checkpoint = Instant::now();
         let mut request = adaptive::live_request();
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
         loop {
             tail.progress_sleep();
             adaptive::idle_tick(request.as_mut());
+            if checkpoint.elapsed() >= Duration::from_secs(20) {
+                first_use::checkpoint();
+                checkpoint = Instant::now();
+            }
             let waiting = WAITING.load(Ordering::Relaxed);
             let finished = FINISHED.load(Ordering::Relaxed);
             let made = finished.saturating_sub(batch_from);

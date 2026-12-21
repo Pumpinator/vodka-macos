@@ -107,6 +107,80 @@ Change one performance option at a time when comparing runs. The switches
 are forwarded for explicit play and its prewarm. Isolated translator probes
 and paired comparison runs ignore them.
 
+#### Series X at native 1080p
+
+Run `./start-macos.sh --play --series-x` on main or from a ZIP. Add
+`--selective` for a shorter startup. The preset uses CrossArch with ARM64EC,
+hardware ray tracing and MetalFX as 1:1 anti-aliasing. It requests 1920×1080
+for both rendering and display, caps the game at 30 FPS and disables
+frame generation. The cap is a target. Busy areas can run more slowly.
+The preset ignores the F10 upscaler choice for this launch and uses its own
+cache. It shares your usual story saves. Omit `--series-x` to return to
+Series S.
+
+On a development branch with the game and ARM64EC DLL already built, use
+
+```sh
+./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --arm64ec --series-x --prewarm
+```
+
+For a performance check, verify `input=1920x1080 output=1920x1080`,
+`host ray tracing: on`, active DXR builds and `generated=0` in the play log.
+Compare the same route after warm-up, excluding menus and loading. Check
+frame times during movement and collect separate images to check quality.
+
+#### Experimental Mac ports
+
+These options are off by default. Add one to the environment before the
+play command and unset it to revert. They leave shader and driver cache
+keys unchanged.
+
+* `LARP_MACOS_FIRST_USE=1` records the first frame, build cost and long waits
+  for graphics pipelines. Subsequent launches prioritize recurring stalls
+  within existing worker and idle limits. The bounded local
+  `first-use-v1-x.txt` and `first-use-v1-s.txt` files sit beside the
+  pipeline history. Removing them while the game is closed resets learning.
+  Inspired by [PengVIn smart precompilation](https://seed.pipapo.org/z2K8fticzSEZb5PF9YDFk2GHY3V3b).
+* `LARP_MACOS_SHARED_PSO=1` reuses matching final graphics and mesh pipeline
+  objects on one device. Look for `shared_render_psos` in cache reports.
+  Binding plans and on-disk keys stay separate. Inspired by
+  [Samuel Santana's MacBox work](https://github.com/srt54558/macbox-gdk/commit/c74b437).
+* `LARP_MACOS_NATIVE_PREWARM=1` builds an ARM64 helper during full prewarm.
+  It finds, decompresses, validates and deduplicates shader containers.
+  Wine still translates to DXIL and builds the driver pipelines. An
+  interrupted stream falls back to local discovery. Inspired by
+  [dartersfloss's WinMac offline work](https://github.com/sahib453/WinMac/commit/d8f412c).
+
+**Direct Metal 4 FSR 4** is a separate Series S experiment. The upstream
+hook already passes through the caller's command buffer. This build requires
+a compatible Metal 4 buffer and matching device. It logs the active route
+in `fsr4-hook.log` and falls back to MetalFX on an incompatible buffer or
+external fence. It uses a separate install receipt. Only run the install
+command with a trusted clean [2f65640 checkout](https://github.com/pikandchute/fsr4-native-macos/commit/2f65640).
+It executes that checkout's build code in a private copy. Inspired by
+[sahib453's WinMac work](https://github.com/sahib453/WinMac/commit/9946df3).
+
+```sh
+python3 tools/macos/fsr4.py --install --inline-metal4 --source /path/to/fsr4-native-macos
+LARP_MACOS_FSR4_INLINE=1 ./start-macos.sh --play --fsr4 full-rg
+```
+
+**Follow the default sound output** requires the signed MetalSharp Wine
+v15 app, trusted matching [Wine source](https://github.com/metalsharp/MetalSharp-Wine/tree/fd68ac7c0611e34f83c2ede1614b05d448afbb12)
+and an ARM64 Wine build directory containing its generated headers.
+The commands below build a private CoreAudio driver, check it without
+playing sound and select a separate Wine prefix. The signed app stays
+untouched. Shared playback that opened the default output follows changes
+in macOS Sound. Capture, exclusive streams and explicitly selected other
+outputs stay on their original devices. Allow a short pause during a
+switch. Adapted from [soulsded's MacBox work](https://github.com/srt54558/macbox-gdk/commit/79e1cb7).
+
+```sh
+python3 tools/macos/audio_follow.py --build --source /path/to/wine --headers /path/to/wine-build
+python3 tools/macos/audio_follow.py --probe
+LARP_MACOS_AUDIO_FOLLOW_DEFAULT=1 ./start-macos.sh --play
+```
+
 #### Experiments for frame stalls and audio dropouts
 
 All options below default to off. Set one variable at a time in front of

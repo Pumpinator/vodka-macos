@@ -55,6 +55,7 @@ Run these from the VODKA folder. Close the game before changing setup.
 | Select a different game folder | `./start-macos.sh --setup-crossarch --choose` |
 | Drag a path into Terminal if the picker fails | `./start-macos.sh --setup-crossarch --manual` |
 | Test Wine, CrossArch and the GPU after setup | `./start-macos.sh --play --probe` |
+| Try [Series X at native 1080p](docs/macos.md#series-x-at-native-1080p) with hardware RT, a 30 FPS cap and frame generation off | `./start-macos.sh --play --series-x` |
 | Start sooner with selective shader loading | `./start-macos.sh --play --selective` |
 | Skip the native DLL for one launch | `./start-macos.sh --play --no-arm64ec` |
 

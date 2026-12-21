@@ -126,6 +126,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_MACOS_HITCH_REPLAY",
     "LARP_MACOS_TRACE_REPLAY",
     "LARP_MACOS_SHARE_STATES",
+    "LARP_MACOS_FIRST_USE",
+    "LARP_MACOS_SHARED_PSO",
+    "LARP_MACOS_NATIVE_PREWARM",
+    "LARP_MACOS_AUDIO_FOLLOW_DEFAULT",
+    "LARP_MACOS_FSR4_INLINE",
     "LARP_MACOS_DIRECT_RECORDS",
     "LARP_MACOS_AUDIO_STEADY",
     "LARP_MACOS_FG_COLOR_GUARD",
@@ -687,7 +692,7 @@ fn finish_snapshot(bytes: &mut [u8]) {
 
 /// Writes `bytes` to a temporary name beside `path`, renamed over it when
 /// whole: the file under `path` is always a whole one.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1034,6 +1039,8 @@ mod tests {
             "LARP_MACOS_QUICK_START", "LARP_MACOS_OVERLAP_PREWARM", "LARP_MACOS_DRAW_HISTORY", "LARP_MACOS_WARM_REQUEST",
             "LARP_MACOS_COMPOSITE", "LARP_MACOS_HDR_COMPOSITE", "LARP_MACOS_FAST_WAIT",
             "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY", "LARP_MACOS_SHARE_STATES",
+            "LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_NATIVE_PREWARM",
+            "LARP_MACOS_AUDIO_FOLLOW_DEFAULT", "LARP_MACOS_FSR4_INLINE",
             "LARP_MACOS_DIRECT_RECORDS", "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD",
             "LARP_MACOS_STREAMING", "LARP_BARRIER_PRUNE", "LARP_ANISOTROPY", "LARP_PHOTO_DIR",
             "LARP_THIN_TRACE_MS", "LARP_THIN_COMMAND_MS",

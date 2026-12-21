@@ -232,6 +232,22 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(env["WINE_THREAD_QOS"], "1")
                 self.assertEqual((self.root/"data/save").read_bytes(), b"save")
             self.assertNotIn("LARP_MACOS_DRAW_HISTORY", env)
+            with patch.object(t.setup, "fsr4_settings", side_effect=AssertionError("saved scaler override")), \
+                 patch.dict(os.environ, {"LARP_MACOS_FIRST_USE":"1", "LARP_MACOS_SHARED_PSO":"1",
+                                         "LARP_MACOS_NATIVE_PREWARM":"1", "VODKA_FSR4":"off"}):
+                t.main(["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--prewarm"])
+                self.assertIn("series-x", run.call_args.args[0])
+                for stage in run.call_args_list[-2:]:
+                    x = stage.kwargs["env"]
+                    self.assertEqual(x["LARP_RESOLUTION"], "1920x1080")
+                    self.assertEqual(x["LARP_UPSCALER_SCALE"], "1.0")
+                    self.assertEqual(x["LARP_FRAME_GENERATION"], "off")
+                    self.assertEqual(x["LARP_RT"], "hardware")
+                    self.assertEqual(x["LARP_FRAME_RATE"], "30")
+                    self.assertTrue(x["WINEPREFIX"].endswith("crossarch-x1080/prefix"))
+                    self.assertEqual(x["LARP_DATA_DIR"], env["LARP_DATA_DIR"])
+                    for key in ("LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_NATIVE_PREWARM"):
+                        self.assertEqual(x[key], "1")
             history = self.root/"past session"/"pipelines"
             history.mkdir(parents=True)
             (history/"drawn-pipelines.txt").write_text("a"*32)

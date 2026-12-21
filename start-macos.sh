@@ -8,6 +8,7 @@ usage() {
 VODKA for Apple silicon
   ./start-macos.sh                         Set up and play using the default runtime
   ./start-macos.sh --play                  CrossArch + ARM64EC, 1080p, full prewarm
+  ./start-macos.sh --play --series-x       Native 1080p, hardware RT, 30 FPS cap, no frame generation
   ./start-macos.sh --play --selective      Start sooner with selective prewarming
   ./start-macos.sh --play --no-arm64ec     Use CrossArch without the native DLL
   ./start-macos.sh --setup-crossarch       Build CrossArch + ARM64EC without playing
@@ -24,7 +25,7 @@ Setup asks before installing missing tools or downloading MetalSharp Wine
 and LLVM-MinGW. Keep Terminal open through shader preparation.
 
 CrossArch play options
-  --play [--4k | --selective | --no-vsync] [--no-arm64ec]
+  --play [--series-x] [--4k | --selective | --no-vsync] [--no-arm64ec]
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
   --play --check | --play --probe
 For custom graphics and runtime comparisons see README.md.
@@ -77,8 +78,10 @@ if [ "${1:-}" = --play ]; then
     mode=--play
     option=
     native=
+    series=
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --series-x) series=--series-x; shift; continue ;;
             --arm64ec|--no-arm64ec)
                 if [ -n "$native" ]; then echo "Choose one ARM64EC option." >&2; exit 2; fi
                 native=$1
@@ -108,20 +111,34 @@ if [ "${1:-}" = --play ]; then
         esac
         shift
     done
+    if [ -n "$series" ]; then
+        if [ "$mode" != --play ] || [ "$output" != 1080p ]; then
+            echo "Use --series-x with 1080p play. Omit --4k, --check and --probe." >&2
+            exit 2
+        fi
+        case "${VODKA_FSR4:-off}" in
+            off) : ;;
+            *) echo "Native Series X uses MetalFX at 1:1. Omit --fsr4 or specify --fsr4 off." >&2; exit 2 ;;
+        esac
+    fi
     if [ "$mode" = --play ]; then
         if [ "$native" = --no-arm64ec ]; then native=; else native=--arm64ec; fi
     elif [ -n "$native" ]; then
         echo "The runtime check and probe do not load the game DLL. Omit $native." >&2
         exit 2
     fi
-    set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode" ${native:+"$native"}
+    set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode" ${native:+"$native"} ${series:+"$series"}
     if [ "$mode" = --play ]; then
         if ps -axo comm= | grep -qiE '(^|[/\\])vodka\.exe$' ||
            ps -axww -o args= | grep -qiE '(^|[/\\ ])vodka[.]exe[[:space:]]+(run|prepare-shaders)([[:space:]]|$)|^[^ ]*[Pp]ython[^ ]* .*tools/macos/translator[.]py .*--play'; then
             echo "VODKA is already starting or open. No second launch." >&2
             exit 1
         fi
-        echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
+        if [ -n "$series" ]; then
+            echo "Series X • CrossArch${native:+ + ARM64EC} • native 1080p • hardware RT • 30 FPS cap • no generated frames"
+        else
+            echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
+        fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then
             if [ "$option" != --selective ]; then set -- "$@" --prewarm; fi

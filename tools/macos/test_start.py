@@ -96,6 +96,16 @@ class Start(unittest.TestCase):
         self.assertEqual(calls[0], ["setup.py", "--setup-crossarch", "--if-needed", "--arm64ec"])
         self.assertEqual(calls[1][:2], ["translator.py", "crossarch"])
 
+    def test_native_series_x_is_explicit(self):
+        self.assertEqual(self.options("--play", "--series-x"), [
+            "translator.py", "crossarch", "--thread-qos", "--output", "1080p", "--vsync",
+            "--play", "--arm64ec", "--series-x", "--prewarm"])
+        self.assertNotIn("--prewarm", self.options("--play", "--series-x", "--selective"))
+        for flags in (("--4k",), ("--check",), ("--fsr4", "full-rg")):
+            result = self.invoke("--play", "--series-x", *flags)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("setup.py", result.stdout)
+
     def test_help_checks_and_unsupported_macos_skip_setup(self):
         for args in (["--help"], ["--play", "--help"]):
             help_text = self.invoke(*args)

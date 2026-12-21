@@ -509,14 +509,24 @@ pub(crate) fn passed_over() -> bool {
     WARMING.get().1
 }
 
+/// Blob-only warmup must create the entry for this precise disk key even
+/// if another title pipeline already owns an equivalent runtime PSO.
+pub(super) fn warming() -> bool {
+    WARMING.get().0
+}
+
+pub(super) fn record_name(name: &str) {
+    LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
+}
+
 /// Record the name once for the manifest and check the cache when warming.
 /// A compute pipeline always needs its host object and never uses the manifest.
 fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
     if kind == "compute" {
         return false;
     }
-    LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
-    if WARMING.get().0 && on_disk(name) {
+    record_name(name);
+    if warming() && on_disk(name) {
         WARMING.set((true, true));
         return true;
     }
@@ -963,9 +973,14 @@ pub(crate) fn waits_for_room() {
     WAITS_FOR_ROOM.set(true);
 }
 
+/// Only pipeline workers may wait for other workers or writer capacity.
+pub(super) fn is_pipeline_worker() -> bool {
+    WAITS_FOR_ROOM.get()
+}
+
 /// How long this thread's blobs wait for room ([`waits_for_room`]).
 fn room_patience() -> Duration {
-    if WAITS_FOR_ROOM.get() { ROOM_PATIENCE } else { Duration::ZERO }
+    if is_pipeline_worker() { ROOM_PATIENCE } else { Duration::ZERO }
 }
 
 /// What the writers' queue may hold: an eighth of the commit headroom
@@ -1288,6 +1303,7 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
         shader_hits = summary.shader_hits,
         shader_misses = summary.shader_misses,
         shader_store_failures = summary.shader_store_failures,
+        shared_render_psos = super::host::shared_pso::hits(),
         loaded_with_blob = summary.loaded_with_blob,
         made_without = summary.made_without,
         blob_disk_reads = COUNTS.read.n(),

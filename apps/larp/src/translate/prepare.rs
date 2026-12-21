@@ -342,17 +342,8 @@ impl<F: FnMut(String)> ScanReporter<F> {
     }
 }
 
-// An inaccessible game file is skippable. Running out of memory means
-// preparation is incomplete and must surface to the launcher.
-fn check_read(path: &std::path::Path, result: std::io::Result<()>) -> Result<()> {
-    if let Err(error) = result
-        && error.kind() == std::io::ErrorKind::OutOfMemory
-    {
-        return Err(anyhow::Error::new(error)
-            .context(format!("out of memory scanning shaders in {}", path.display())));
-    }
-    Ok(())
-}
+#[cfg(test)]
+use super::input::{check_read, scan_with_interval};
 
 fn scan(
     paths: &[PathBuf],
@@ -360,51 +351,19 @@ fn scan(
     submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
     report: impl FnMut(usize, usize),
 ) -> Result<(usize, Duration)> {
-    scan_with_interval(paths, cache, SCAN_REPORT_INTERVAL, submit, report)
-}
+    use std::io::IsTerminal;
 
-fn scan_with_interval(
-    paths: &[PathBuf],
-    cache: Option<&Path>,
-    report_interval: Duration,
-    mut submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
-    mut report: impl FnMut(usize, usize),
-) -> Result<(usize, Duration)> {
-    let mut hashing = Duration::ZERO;
-    let mut seen = HashSet::new();
-    let mut last = Instant::now();
-    for (i, entry) in super::input_files(paths, cache).enumerate() {
-        let files = i + 1;
-        let mut tick = |unique| {
-            if last.elapsed() >= report_interval {
-                report(files, unique);
-                last = Instant::now();
-            }
-        };
-        // Keep skipping unreadable files. A stopped worker queue, however,
-        // must interrupt this file and propagate its original error.
-        let mut submitted = Ok(());
-        let read = super::discovery::visit(entry.path(), |bytes| {
-            let before = Instant::now();
-            let hash = blake3::hash(&bytes);
-            let fresh = seen.insert(hash);
-            hashing += before.elapsed();
-            let unique = seen.len();
-            if fresh {
-                let mut on_wait = || tick(unique);
-                submitted = submit(bytes.into_owned(), hash, &mut on_wait);
-                if submitted.is_err() {
-                    return false;
-                }
-            }
-            tick(unique);
-            true
-        });
-        submitted?;
-        check_read(entry.path(), read)?;
-        tick(seen.len());
+    let stdin = std::io::stdin();
+    if std::env::var_os("LARP_MACOS_PREWARM_STREAM").is_some_and(|v| v == "1")
+        && larp_core::host::on_macos()
+        && !stdin.is_terminal()
+    {
+        // Only discovery is offloaded. The same PE workers select replacements,
+        // compile DXIL, verify canaries and publish the driver-specific cache.
+        let reader = std::io::BufReader::with_capacity(128 * 1024, stdin.lock());
+        return super::input::scan_stream(reader, paths, cache, SCAN_REPORT_INTERVAL, submit, report);
     }
-    Ok((seen.len(), hashing))
+    super::input::scan_with_interval(paths, cache, SCAN_REPORT_INTERVAL, submit, report)
 }
 
 /// Resolve the same profile as run.rs without mounting the title, creating

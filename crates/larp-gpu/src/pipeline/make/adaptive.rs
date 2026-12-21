@@ -87,6 +87,7 @@ struct Predictor {
     drawn_passes: HashMap<(u64, DepthPass), u32>,
     drawn_pairs: HashSet<Stages>,
     slow_pairs: HashSet<Stages>,
+    first_use_scores: HashMap<Stages, u32>,
     drawn_tags: HashSet<(u64, u32)>,
     drawn_operations: HashSet<(u64, u32)>,
     exact: History,
@@ -248,13 +249,33 @@ impl Predictor {
         Some((pass_hits, family_hits))
     }
 
+    // A new mesh/pixel permutation can use a costly family we have
+    // already seen. Both entry points include the graphics state. Never
+    // promote stripped stages, or extrapolate across a different pass.
+    fn remember_cost(&mut self, f: Features, priority: u32) {
+        if f.depth_geometry && f.variants.geometry.is_some() && f.variants.pixel.is_some() && priority > 0 {
+            let entry = self.first_use_scores.entry(f.variants).or_default();
+            *entry = (*entry).max(priority);
+        }
+    }
+
+    fn weighted(&self, f: Features, score: u32) -> u32 {
+        if !f.depth_geometry || self.first_use_scores.is_empty() {
+            return score;
+        }
+        let priority = self.first_use_scores.get(&f.variants).copied().unwrap_or(0);
+        // At most double the existing score. A hint cannot admit an
+        // unrelated or zero-score pipeline or increase the job budget.
+        score + (u64::from(score) * u64::from(priority.min(1500)) / 1500) as u32
+    }
+
     fn score(&self, f: Features) -> u32 {
         // Favor the same render pass. Keep the existing bytecode-only
         // ranking as the fallback for stripped containers and new states.
         let score = 2 * self.related.score(f.related) + self.exact.score(f.exact) + self.variants.score(f.variants);
         // First-use geometry dominated long waits on Mac. Give it a modest
         // preference within the same budget, never invent a history match.
-        if f.depth_geometry { score + score / 2 } else { score }
+        if f.depth_geometry { self.weighted(f, score + score / 2) } else { score }
     }
 
     // A familiar pair of entry points can return with different bytecode.
@@ -454,6 +475,9 @@ pub(super) fn prepare() -> usize {
             p.graphics.as_deref(),
             drawn,
         );
+        if drawn && first_use::has_history() {
+            history.remember_cost(stages, first_use::priority(p.key()));
+        }
         if drawn && hitches.contains(p.key()) && p.graphics.as_deref().is_some_and(single_target) {
             history.learn_hitch(stages);
         }
@@ -894,6 +918,26 @@ pub(super) fn idle_tick(mut request: Option<&mut live::Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_use_promotes_only_matching_depth_families_without_inventing_evidence() {
+        let mut predictor = Predictor::default();
+        let f = Features {
+            variants: Stages { geometry: Some(1), pixel: Some(2) },
+            related: Stages::default(), exact: Stages::default(), state: Some(0), depth_geometry: true,
+        };
+        assert_eq!(predictor.weighted(f, 25), 25);
+        predictor.remember_cost(f, 3000);
+        predictor.remember_cost(f, 1);
+        assert_eq!(predictor.weighted(f, 25), 50);
+        assert_eq!(predictor.weighted(f, 0), 0);
+        assert_eq!(predictor.weighted(Features { depth_geometry: false, ..f }, 25), 25);
+        let other = Features { variants: Stages { pixel: Some(3), ..f.variants }, ..f };
+        assert_eq!(predictor.weighted(other, 25), 25);
+        let stripped = Features { variants: Stages { pixel: None, ..f.variants }, ..f };
+        predictor.remember_cost(stripped, 1000);
+        assert_eq!(predictor.weighted(stripped, 25), 25);
+    }
 
     #[test]
     fn state_hints_match_direct_hashing_before_and_after_the_cache_fills() {

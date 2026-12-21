@@ -6667,7 +6667,7 @@ impl State {
         let promoted_cache_on = promoted_stage_cache_enabled() && !crate::shows::stale_any();
         #[cfg(not(feature = "diagnostics"))]
         let promoted_cache_on = promoted_stage_cache_enabled();
-        let pso_raw = p.pso.as_raw() as usize;
+        let pso_raw = p.stage_cache_id();
         let mut writes_buffers = false;
         for stage in &p.stages {
             let t = stage.translated();
