@@ -103,6 +103,15 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None)
             and all(re.search(r"\bgenerated=0\b", line) for line in rates_in_run)):
         result["valid"] = result["comparable"] = False
         result["reasons"].append("Missing native Series X 1080p hardware RT or frame generation evidence")
+    # Traffic can change the route at an intersection. Keep a fixed opening
+    # split for diagnosis without changing the complete run's verdict.
+    split = benchmark_score.OPENING_SECONDS
+    if result["valid"] and result["seconds"] > split:
+        opening = benchmark_score.score(lines, start + skip, start + skip + split, route)
+        if opening["valid"]:
+            result["opening"] = {k: opening[k] for k in (
+                "seconds", "frames", "fps", "distance_m", "p95_ms", "p99_ms", "worst_ms",
+                "over_250_ms", "over_1000_ms", "draws")}
     return result, events
 
 
@@ -193,6 +202,8 @@ class Session:
 
     def configure(self, env):
         self.experiments = {k: env[k] for k in EXPERIMENTS if env.get(k) in ("0", "1")}
+        if env.get("LARP_CARD_TIMES") not in (None, "", "0"):
+            self.experiments["LARP_CARD_TIMES"] = "1"
         env.update(LARP_MACOS_BENCHMARK="1", LARP_HITCH_MS="1", LARP_MACOS_ROUTE=self.route,
                    LARP_MACOS_ROUTE_SECONDS=str(self.seconds))
         if self.reference is None:

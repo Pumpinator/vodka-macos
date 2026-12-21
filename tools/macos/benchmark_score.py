@@ -20,6 +20,7 @@ HITCH = "hitch: frame interval exceeded threshold"
 POSE = "benchmark pose "
 FIELD = re.compile(r'\b(\w+)="?([^"\s]+)')
 OPEN_TAIL = 1 / 30 + .000002  # one capped frame plus timestamp rounding
+OPENING_SECONDS = 10
 
 
 def _pose(fields, t, missing):
@@ -54,6 +55,7 @@ def _compare(result, ref, reasons):
         reasons.add("Distance differs from reference")
     times = [p["t"] for p in ref["samples"]]
     offsets = []
+    opening_offsets = []
     for sample in result["samples"]:
         t = sample["t"]
         if not times[0] <= t <= times[-1]:
@@ -65,6 +67,8 @@ def _compare(result, ref, reasons):
         # of sampling phase alone can otherwise look like a lane change.
         position = [a[k] + fraction * (b[k] - a[k]) for k in "xyz"]
         offsets.append(math.dist(position, _xyz(sample)))
+        if t < OPENING_SECONDS:
+            opening_offsets.append(offsets[-1])
         nearest = a if fraction < .5 else b
         minutes = (sample["hour"] - nearest["hour"]) * 60 + sample["minute"] - nearest["minute"]
         if abs((minutes + 720) % 1440 - 720) > 2:
@@ -75,6 +79,8 @@ def _compare(result, ref, reasons):
     if not offsets:
         reasons.add("No overlapping reference samples")
         return
+    if opening_offsets:
+        result["opening_max_drift_m"] = round(max(opening_offsets), 3)
     if offsets[0] > (6 if drive else 3):
         reasons.add("Start position differs from reference")
     tolerance = 15 if drive else 5

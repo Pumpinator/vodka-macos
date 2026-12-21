@@ -228,6 +228,13 @@ are blank for intervals starting before the window and for missing or
 zero draw counts. These frames still count toward FPS and any in-window
 stalls still count toward freezes.
 
+For drives or runs longer than 10 seconds, `opening` reports the same
+timings for the first 10 seconds when that interval has enough movement
+and complete data. On replay, `opening_max_drift_m` measures the largest
+position difference from the recording at overlapping pose samples in
+that interval. The split helps identify an early change before traffic
+diverts you. The complete route still determines `comparable`.
+
 `LARP_CARD_TIMES=1 ./start-macos.sh --benchmark` collects a separate
 GPU profile for diagnosis. Leave that option off for FPS comparisons.
 

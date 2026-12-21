@@ -1,6 +1,7 @@
 """Local save and controller round trips. No real game or profile required."""
 from pathlib import Path
 import csv
+import datetime as dt
 import json
 import tempfile
 import unittest
@@ -86,6 +87,27 @@ class Route(unittest.TestCase):
         self.assertEqual((result["recorded_seconds"], result["seconds"], result["frames"]), (6, 4, 120))
         self.assertEqual(replay, events)
         self.assertEqual(b.movement_offset("500000 0 0 0 0 0.6 0 0", "run"), 0.5)
+
+    def test_fixed_opening_cannot_rescue_a_diverged_drive(self):
+        lines = list(take())[:-2]
+        for line in log(offset=72):
+            plain = b.rates.plain_line(line)
+            stamp, text = plain.split(" ", 1)
+            later = b.rates.timestamp(stamp) + dt.timedelta(seconds=6)
+            lines.append(later.isoformat() + " " + text)
+        lines.extend(list(take())[-2:])
+        reference, events = b.inspect(lines, "drive", 12, None)
+        self.assertTrue(reference["valid"])
+        self.assertEqual(reference["opening"]["frames"], 300)
+        self.assertEqual(reference["opening"]["draws"]["frames"], 299)
+        # Blocked by traffic at t=10, the last two seconds stop matching.
+        changed = [s.replace("x=126.000", "x=100.000").replace("x=132.000", "x=90.000")
+                    .replace("x=138.000", "x=80.000") for s in lines]
+        result, _ = b.inspect(changed, "drive", 12, reference, events)
+        self.assertEqual(result["opening_max_drift_m"], 0)
+        self.assertEqual(result["opening"], reference["opening"])
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["comparable"])
 
     def test_save_isolation_and_retry(self):
         first = self.record()
