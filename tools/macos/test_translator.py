@@ -23,7 +23,8 @@ class Comparison(unittest.TestCase):
         (self.data/"slot").write_bytes(b"original")
         self.config = self.root/"launcher.json"
         self.config.write_text("{}")
-        for target in [patch.object(t.setup, "CONFIG", self.config), patch.object(t, "HOME", self.root),
+        for target in [patch("audio_follow.OUTPUT", self.root/"audio-follow"),
+                       patch.object(t.setup, "CONFIG", self.config), patch.object(t, "HOME", self.root),
                        patch.object(t.setup, "HOME", self.root), patch.object(t.platform, "mac_ver", return_value=("27.2.1",))]:
             target.start()
             self.addCleanup(target.stop)

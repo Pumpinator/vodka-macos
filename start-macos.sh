@@ -15,6 +15,7 @@ VODKA for Apple silicon
   ./start-macos.sh --benchmark --rush-hour Run PengVIn's scripted 150-second benchmark
   ./start-macos.sh --play --selective      Start sooner with selective prewarming
   ./start-macos.sh --play --no-arm64ec     Use the x64 host without the native DLL
+  ./start-macos.sh --setup-audio           Follow macOS output changes during CrossArch play
   ./start-macos.sh --setup-crossarch       Set up CrossArch + ARM64EC host and DLL
   ./start-macos.sh --setup-crossarch --choose   Select a moved game
   ./start-macos.sh --play --check          Check CrossArch runtime files only
@@ -84,6 +85,12 @@ check_running() {
         exit 1
     fi
 }
+if [ "${1:-}" = --setup-audio ]; then
+    shift
+    cd "$root"
+    check_running
+    exec /usr/bin/python3 -B tools/macos/audio_follow.py --install "$@"
+fi
 if [ "${1:-}" = --benchmark ]; then
     shift
     cd "$root"

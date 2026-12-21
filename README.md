@@ -68,6 +68,18 @@ next to **Start VODKA.command**. Setup can also use
 `target/macos/MetalSharp-Wine.app` or [a custom location](#crossarch-on-apple-silicon).
 The launcher leaves your app and game files in place.
 
+### Switch to AirPods during a game
+
+After setting up CrossArch, close the game and run
+`./start-macos.sh --setup-audio` once. On the next regular launch, choose
+AirPods in **Control Center → Sound**. Playback follows the Mac’s default
+output in both directions without relaunching. Allow a moment for the switch.
+
+This optional setup builds a private driver for MetalSharp Wine v15.
+For a USB interface or other device that has trouble switching, launch
+with `LARP_MACOS_AUDIO_FOLLOW_DEFAULT=0 ./start-macos.sh --play`.
+See [audio setup and troubleshooting](docs/macos.md#switch-audio-outputs-during-play).
+
 ### Run the scripted Rush Hour benchmark
 
 With CrossArch set up, run **`./start-macos.sh --benchmark --rush-hour`**.

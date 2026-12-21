@@ -170,21 +170,36 @@ python3 tools/macos/fsr4.py --install --inline-metal4 --source /path/to/fsr4-nat
 LARP_MACOS_FSR4_INLINE=1 ./start-macos.sh --play --fsr4 full-rg
 ```
 
-**Follow the default sound output** requires the signed MetalSharp Wine
-v15 app, trusted matching [Wine source](https://github.com/metalsharp/MetalSharp-Wine/tree/fd68ac7c0611e34f83c2ede1614b05d448afbb12)
-and an ARM64 Wine build directory containing its generated headers.
-The commands below build a private CoreAudio driver, check it without
-playing sound and select a separate Wine prefix. The signed app stays
-untouched. Shared playback that opened the default output follows changes
-in macOS Sound. Capture, exclusive streams and explicitly selected other
-outputs stay on their original devices. Allow a short pause during a
-switch. Adapted from [soulsded's MacBox work](https://github.com/srt54558/macbox-gdk/commit/79e1cb7).
+#### Switch audio outputs during play
 
-```sh
-python3 tools/macos/audio_follow.py --build --source /path/to/wine --headers /path/to/wine-build
-python3 tools/macos/audio_follow.py --probe
-LARP_MACOS_AUDIO_FOLLOW_DEFAULT=1 ./start-macos.sh --play
-```
+For CrossArch with MetalSharp Wine v15, quit the game and run
+`./start-macos.sh --setup-audio` once from this checkout. Setup asks
+before downloading an 84 MB [pinned Wine source archive](https://github.com/metalsharp/MetalSharp-Wine/tree/fd68ac7c0611e34f83c2ede1614b05d448afbb12).
+It checks the archive digest, generates the audio headers with Wine’s
+own IDL compiler and builds a private ARM64 CoreAudio driver. The signed
+Wine app and the original prefix stay untouched. The launcher enables
+the driver for regular CrossArch play only after the silent probe passes.
+
+Start normally. Select **Control Center → Sound → AirPods** or pick the
+Mac speakers. The driver checks the default every half second and moves
+shared playback when the new device is ready. Allow a brief interruption.
+It leaves microphones, exclusive streams and other explicitly selected
+outputs alone. A failed handoff keeps the old output active and retries.
+Look for `vodkaaudio: switched render device` in the game log.
+
+If the device or driver fails the startup check, the launcher warns and
+uses standard Wine audio. Use `LARP_MACOS_AUDIO_FOLLOW_DEFAULT=0` for a
+single launch with the standard driver, or `=1` to require the private
+driver and stop on a failed check. Benchmarks use standard audio unless
+explicitly overridden. Run `python3 tools/macos/audio_follow.py --probe`
+to check the installation without starting the game.
+
+For an offline build, supply the matching source tarball with
+`./start-macos.sh --setup-audio --archive PATH`. Developers with a matching
+Wine source and build directory can still use `tools/macos/audio_follow.py
+--build --source PATH --headers PATH` and request the driver with
+`LARP_MACOS_AUDIO_FOLLOW_DEFAULT=1`. Adapted from
+[soulsded’s MacBox work](https://github.com/srt54558/macbox-gdk/commit/79e1cb7).
 
 #### Replaying a gameplay benchmark
 

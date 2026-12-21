@@ -381,9 +381,9 @@ def main(argv=None):
     # setup.runtime stages private links without editing the selected application.
     env = settings(home, args.translator, setup.runtime(wine, lib, home=home), lib)
     env.update(overrides)
-    if args.play and args.translator == CROSS and os.getenv("LARP_MACOS_AUDIO_FOLLOW_DEFAULT") == "1":
+    if args.play and args.translator == CROSS:
         import audio_follow
-        audio_follow.enable(env, home, wine)
+        audio_follow.configure_play(env, home, wine, benchmark=args.benchmark)
     if args.thread_qos:
         print("Requesting WINE_THREAD_QOS=1 (requires Wine support)", flush=True)
     evidence = probe(env)
