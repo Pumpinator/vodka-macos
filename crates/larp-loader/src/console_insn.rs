@@ -343,10 +343,20 @@ fn extrq(value: u64, len: u8, index: u8) -> u64 {
 
 /// `insertq`: `dst` with its field at `index` replaced by the low bits of
 /// `src`. The bits of a field that would run past bit 63 are dropped.
-fn insertq(dst: u64, src: u64, len: u8, index: u8) -> u64 {
+pub(crate) fn insertq(dst: u64, src: u64, len: u8, index: u8) -> u64 {
     let mask = field_mask(len);
     let at = index & 63;
     (dst & !(mask << at)) | ((src & mask) << at)
+}
+
+/// Share the exact decoder with the exception path. The register form uses
+/// a dynamic bitfield and stays with that handler.
+pub(crate) fn immediate_insertq(bytes: &[u8]) -> Option<(usize, u8, u8, u8, u8)> {
+    let decoded = classify(bytes, 0);
+    let Op::Insertq { dst, src, field: Field::Immediate { len, index } } = decoded.op? else {
+        return None;
+    };
+    matches!(decoded.next, 6 | 7).then_some((decoded.next as usize, dst as u8, src as u8, len, index))
 }
 
 /// A field's length and index as a register holds them: bits 5:0 and 13:8

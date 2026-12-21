@@ -1852,6 +1852,14 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 /// byte is.
 fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
     let n = now.len().min(was.len());
+    // Only return exact runs. Rounding to vectors can destroy CPU writes
+    // to unchanged bytes when merging a GPU snapshot into title memory.
+    if n >= 4096 && let Some(api) = larp_arm64ec::kernels() {
+        let mut runs = [[0usize; 2]; 64];
+        if let Some(count) = api.differences(now, was, &mut runs) {
+            return runs[..count].iter().map(|&[at, len]| (at, len)).collect();
+        }
+    }
     let mut runs = Vec::new();
     let mut i = 0;
     while i < n {

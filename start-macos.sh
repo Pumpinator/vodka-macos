@@ -9,8 +9,10 @@ VODKA for Apple silicon
   ./start-macos.sh                         Set up and play using the default runtime
   ./start-macos.sh --play                  CrossArch + ARM64EC, 1080p, full prewarm
   ./start-macos.sh --play --series-x       Native 1080p, hardware RT, 30 FPS cap, no frame generation
+  ./start-macos.sh --play --series-x --1440p    Native 2304x1440 (16:10), hardware RT
   ./start-macos.sh --benchmark --record drive    Record a 36-second drive from a save copy
   ./start-macos.sh --benchmark             Replay your saved benchmark automatically
+  ./start-macos.sh --benchmark --rush-hour Run PengVIn's scripted 150-second benchmark
   ./start-macos.sh --play --selective      Start sooner with selective prewarming
   ./start-macos.sh --play --no-arm64ec     Use CrossArch without the native DLL
   ./start-macos.sh --setup-crossarch       Build CrossArch + ARM64EC without playing
@@ -28,11 +30,17 @@ and LLVM-MinGW. Keep Terminal open through shader preparation.
 
 CrossArch play options
   --play [--series-x] [--4k | --selective | --no-vsync] [--no-arm64ec]
+  --play --series-x [--1440p] [--framegen]
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
   --play --check | --play --probe
 Benchmark options
   --benchmark [--name NAME] [--record drive|run [--seconds 10-600]]
-  Uses Series X, native 1080p, hardware RT, no frame generation and a private save.
+  --benchmark --rush-hour [--name NAME] [--1440p] [--framegen]
+  Benchmarks default to Series X, native 1080p, hardware RT and a private save.
+  Rush Hour copies the current save or a named recording's starting save.
+  --1440p selects 2304x1440 (16:10). --framegen requests MetalFX 2x.
+  With --benchmark --rush-hour --framegen, add --no-vsync for refresh pacing.
+  The cap stays at 30 game frames per second with either option.
 For custom graphics and runtime comparisons see README.md.
 HELP
 }
@@ -101,9 +109,13 @@ if [ "${1:-}" = --play ]; then
     option=
     native=
     series=
+    wide=
+    framegen=
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --series-x) series=--series-x; shift; continue ;;
+            --1440p) wide=--1440p; shift; continue ;;
+            --framegen) framegen=--framegen; shift; continue ;;
             --arm64ec|--no-arm64ec)
                 if [ -n "$native" ]; then echo "Choose one ARM64EC option." >&2; exit 2; fi
                 native=$1
@@ -133,9 +145,13 @@ if [ "${1:-}" = --play ]; then
         esac
         shift
     done
+    if [ -n "$wide$framegen" ] && [ -z "$series" ]; then
+        echo "--1440p and --framegen require --play --series-x or --benchmark --rush-hour." >&2
+        exit 2
+    fi
     if [ -n "$series" ]; then
         if [ "$mode" != --play ] || [ "$output" != 1080p ]; then
-            echo "Use --series-x with 1080p play. Omit --4k, --check and --probe." >&2
+            echo "Use --series-x with --play. Omit --4k, --check and --probe." >&2
             exit 2
         fi
         case "${VODKA_FSR4:-off}" in
@@ -150,10 +166,16 @@ if [ "${1:-}" = --play ]; then
         exit 2
     fi
     set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode" ${native:+"$native"} ${series:+"$series"}
+    if [ -n "$wide" ]; then set -- "$@" "$wide"; fi
+    if [ -n "$framegen" ]; then set -- "$@" "$framegen"; fi
     if [ "$mode" = --play ]; then
         check_running
         if [ -n "$series" ]; then
-            echo "Series X • CrossArch${native:+ + ARM64EC} • native 1080p • hardware RT • 30 FPS cap • no generated frames"
+            size=1920x1080
+            frames="no generated frames"
+            if [ -n "$wide" ]; then size=2304x1440; fi
+            if [ -n "$framegen" ]; then frames="MetalFX 2x requested"; fi
+            echo "Series X • CrossArch${native:+ + ARM64EC} • native $size • hardware RT • 30 FPS cap • $frames"
         else
             echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
         fi

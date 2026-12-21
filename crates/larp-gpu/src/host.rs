@@ -2745,6 +2745,13 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
+        if larp_core::host::on_macos() {
+            let mut rates = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+            let tier = device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS6, (&raw mut rates).cast(), size_of_val(&rates) as u32,
+            ).ok().map(|_| rates.VariableShadingRateTier.0);
+            tracing::info!(?tier, "macOS variable shading rate support");
+        }
         // With a 32-lane maximum, wave64 compute programs whose cross-lane
         // operations stay inside 32-lane halves can use waves of 32.
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
@@ -17611,6 +17618,7 @@ impl Meter {
                 cast_views = crate::formatviews::total(crate::formatviews::N::Views),
                 castable_made = crate::formatviews::total(crate::formatviews::N::Made),
                 binds_queued = MAC_BIND_AHEAD.swap(0, Ordering::Relaxed),
+                shading_rates = ?crate::list::shading_rate_counts(),
                 compute_lists = MAC_COMPUTE_LISTS.swap(0, Ordering::Relaxed),
                 queues_empty_avg_ms = format_args!("{:.2}", clock_ms[0]),
                 // The first interval overlaps empty queues. The second is

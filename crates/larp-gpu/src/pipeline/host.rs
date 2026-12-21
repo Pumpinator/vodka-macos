@@ -1939,7 +1939,13 @@ impl HostPipeline {
             let base_ms = code(0);
             let base_ps = code(1);
             let pixel = find("pixel").map(|ps| (&**ps, quad));
-            let linked = super::mesh_prune::pruned_mesh(ms, pixel, code_bytes(&base_ms), code_bytes(&base_ps), &shaders);
+            // Relinking translates with promotions. On a lean retry the root
+            // signature omits those bindings, even for a depth-only mesh.
+            let linked = if lean.of(0) || lean.of(1) {
+                None
+            } else {
+                super::mesh_prune::pruned_mesh(ms, pixel, code_bytes(&base_ms), code_bytes(&base_ps), &shaders)
+            };
             let bytecode = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
                 pShaderBytecode: bytes.as_ptr().cast(),
                 BytecodeLength: bytes.len(),

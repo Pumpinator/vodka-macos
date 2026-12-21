@@ -17,6 +17,15 @@ def sample(second, mhz):
 
 
 class ClockCapture(unittest.TestCase):
+    def test_optional_fans_preserve_index_and_ignore_unusable_readings(self):
+        raw = json.loads(sample(2, 1400))
+        raw["fans"] = [{"name": "fan1", "rpm": 6100}, {"name": "fan0", "rpm": -1},
+                       {"name": "private", "rpm": 3210}, None, {"name": "fan0", "rpm": True}]
+        row = clocks.reading(json.dumps(raw))
+        self.assertEqual(row["fan1_rpm"], 6100)
+        self.assertNotIn("fan0_rpm", row)
+        self.assertNotIn("private", json.dumps(row))
+
     def test_metrics_only_and_whole_in_window_samples(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "game.log"

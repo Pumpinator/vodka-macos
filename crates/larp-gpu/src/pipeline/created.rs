@@ -66,6 +66,10 @@ const DRAWN_FILE: &str = "drawn-pipelines.txt";
 /// Subset of actual draws that blocked a frame for at least half a second.
 /// Used only to rank predictions. This list never establishes a cache hit.
 const HITCH_FILE: &str = "macos-hitch-pipelines.txt";
+// Creation order can be months older than the last hitch. Keep this small
+// recency hint independent of the append-only severe hitch history.
+const RECENT_FILE: &str = "macos-recent-depth-v1.txt";
+const RECENT_LIMIT: usize = 128;
 
 /// The stages a record names, by their number in it.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
@@ -202,6 +206,7 @@ struct Noted {
     drawn: HashSet<String>,
     fresh_drawn: Vec<String>,
     fresh_hitches: HashSet<String>,
+    recent_depth: Vec<String>,
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
@@ -265,6 +270,51 @@ pub(super) fn hitches() -> HashSet<String> {
     read_keys(&dir.join(HITCH_FILE))
 }
 
+/// Only called after a successful slow first use. Do no file work on
+/// the list translator, and collapse workers waiting on the same draw.
+pub(super) fn note_recent_depth(key: &str) {
+    if super::blobs::dir().is_none() {
+        return;
+    }
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = &mut noted.get_or_insert_with(Noted::default).recent_depth;
+    if !recent.iter().any(|k| k == key) {
+        if recent.len() == RECENT_LIMIT {
+            recent.remove(0);
+        }
+        recent.push(key.to_owned());
+    }
+}
+
+fn recent_keys(path: &Path) -> io::Result<Vec<String>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take((RECENT_LIMIT * 33) as u64).read_to_end(&mut bytes)?;
+    Ok(bytes.split(|b| *b == b'\n')
+        .filter(|s| s.len() == 32 && s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|s| std::str::from_utf8(s).expect("ASCII hex").to_owned())
+        .collect())
+}
+
+pub(super) fn recent_depth() -> Vec<String> {
+    super::blobs::dir().and_then(|dir| recent_keys(&dir.join(RECENT_FILE)).ok()).unwrap_or_default()
+}
+
+fn save_recent(path: &Path, pending: &[String]) -> io::Result<()> {
+    let previous = recent_keys(path)?;
+    let mut seen = HashSet::new();
+    let mut bytes = Vec::new();
+    for key in pending.iter().rev().chain(&previous).filter(|k| seen.insert(k.as_str())).take(RECENT_LIMIT) {
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.push(b'\n');
+    }
+    super::manifest::write_whole(path, &bytes)
+}
+
 /// Whether anything waits for a save.
 pub(crate) fn waiting() -> bool {
     NOTED
@@ -277,6 +327,7 @@ pub(crate) fn waiting() -> bool {
                 || !n.fresh_quads.is_empty()
                 || !n.fresh_drawn.is_empty()
                 || !n.fresh_hitches.is_empty()
+                || !n.recent_depth.is_empty()
         })
 }
 
@@ -491,7 +542,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             Err(e) => return Some(Err(e)),
         },
     };
-    let (fresh, fresh_shaders, fresh_quads, fresh_drawn, fresh_hitches) = {
+    let (fresh, fresh_shaders, fresh_quads, fresh_drawn, fresh_hitches, recent_depth) = {
         let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
         let noted = noted.as_mut()?;
         (
@@ -500,10 +551,11 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             std::mem::take(&mut noted.fresh_quads),
             std::mem::take(&mut noted.fresh_drawn),
             std::mem::take(&mut noted.fresh_hitches),
+            std::mem::take(&mut noted.recent_depth),
         )
     };
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty()
-        && fresh_drawn.is_empty() && fresh_hitches.is_empty()
+        && fresh_drawn.is_empty() && fresh_hitches.is_empty() && recent_depth.is_empty()
     {
         return None;
     }
@@ -518,6 +570,10 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             noted.fresh_quads.extend(new_quads);
             noted.fresh_drawn.extend(new_drawn);
             noted.fresh_hitches.extend(fresh_hitches.iter().cloned());
+            let mut retry = recent_depth.clone();
+            retry.append(&mut noted.recent_depth);
+            retry.drain(..retry.len().saturating_sub(RECENT_LIMIT));
+            noted.recent_depth = retry;
         }
     };
     if !new_shaders.is_empty() {
@@ -565,6 +621,10 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     if !fresh_hitches.is_empty()
         && let Err(e) = append_hitches(&dir.join(HITCH_FILE), &fresh_hitches)
     {
+        put_back(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        return Some(Err(e));
+    }
+    if !recent_depth.is_empty() && let Err(e) = save_recent(&dir.join(RECENT_FILE), &recent_depth) {
         put_back(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         return Some(Err(e));
     }
@@ -1554,6 +1614,22 @@ mod tests {
         append_keys(&path, std::slice::from_ref(&one))?;
         assert_eq!(std::fs::read_to_string(&path)?, format!("{one}\n{two}\n{one}\n"));
         assert_eq!(read_keys(&path), HashSet::from([one, two]));
+        std::fs::remove_file(path)
+    }
+
+    #[test]
+    fn recent_depth_prefers_repeat_stalls_and_bounds_invalid_hints() -> io::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("larp-depth-{}-{nonce}", std::process::id()));
+        let ids: Vec<_> = (0..=RECENT_LIMIT).map(|i| format!("{i:032x}")).collect();
+        std::fs::write(&path, b"bad\n\xff\n")?;
+        assert!(recent_keys(&path)?.is_empty());
+        save_recent(&path, &ids[..RECENT_LIMIT])?;
+        save_recent(&path, &[ids[0].clone(), ids[RECENT_LIMIT].clone()])?;
+        let list = recent_keys(&path)?;
+        assert_eq!(list.len(), RECENT_LIMIT);
+        assert_eq!(&list[..2], &[ids[RECENT_LIMIT].clone(), ids[0].clone()]);
+        assert!(!list.contains(&ids[1]));
         std::fs::remove_file(path)
     }
 

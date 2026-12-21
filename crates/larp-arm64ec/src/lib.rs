@@ -3,6 +3,9 @@
 use std::ffi::c_void;
 
 pub struct Kernels {
+    scatter: Option<Scatter>,
+    diff: Option<Diff>,
+    pub descriptors: Option<DescriptorKernels>,
     pub alloc: unsafe extern "C" fn() -> *mut c_void,
     pub free: unsafe extern "C" fn(*mut c_void),
     pub zlib:
@@ -19,6 +22,138 @@ pub struct Kernels {
         *const u32,
         u32,
     ),
+}
+
+/// Destination offsets are inside a single private mapped cut. Borrowing
+/// the source prevents the caller from moving or reusing a scratch vector
+/// before the native call has returned.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CopySpan<'a> {
+    source: *const u8,
+    offset: usize,
+    bytes: usize,
+    lifetime: std::marker::PhantomData<&'a [u8]>,
+}
+
+impl<'a> CopySpan<'a> {
+    pub fn new(offset: usize, source: &'a [u8]) -> Self {
+        Self {
+            source: source.as_ptr(),
+            offset,
+            bytes: source.len(),
+            lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+type Scatter = unsafe extern "C" fn(*mut u8, usize, *const CopySpan<'_>, usize) -> i32;
+type Diff = unsafe extern "C" fn(*const u8, *const u8, usize, *mut [usize; 2], usize) -> usize;
+
+impl Kernels {
+    /// Older DLLs return false. Rejected batches leave the cut untouched.
+    pub fn scatter(&self, dst: &mut [std::mem::MaybeUninit<u8>], spans: &[CopySpan<'_>]) -> bool {
+        let Some(copy) = self.scatter else {
+            return false;
+        };
+        if spans.is_empty() || dst.is_empty() {
+            return false;
+        }
+        // SAFETY: the DLL validates every offset and length before storing.
+        // All sources are borrowed for the duration of this call.
+        unsafe {
+            copy(
+                dst.as_mut_ptr().cast(),
+                dst.len(),
+                spans.as_ptr(),
+                spans.len(),
+            ) == 1
+        }
+    }
+
+    /// A fragmented result returns None so the caller can retry in Rust.
+    pub fn differences(&self, a: &[u8], b: &[u8], runs: &mut [[usize; 2]]) -> Option<usize> {
+        let diff = self.diff?;
+        // SAFETY: read only the common prefix and write at most runs.len() pairs.
+        let n = unsafe {
+            diff(
+                a.as_ptr(),
+                b.as_ptr(),
+                a.len().min(b.len()),
+                runs.as_mut_ptr(),
+                runs.len(),
+            )
+        };
+        (n <= runs.len()).then_some(n)
+    }
+}
+
+pub struct DescriptorKernels {
+    snapshot: unsafe extern "C" fn(*const c_void, u64, u32, *mut u64, usize, *const u8) -> u32,
+    hash: unsafe extern "C" fn(u64, u32, *const u32, *const u64, usize, u32) -> u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Slots<'a> {
+    Handles(&'a [u64]),
+    Table {
+        base: u64,
+        entries: &'a [u32],
+        mask: u32,
+    },
+}
+
+impl DescriptorKernels {
+    /// Each set bit identifies a slot to retry through the normal striped reader.
+    ///
+    /// # Safety
+    /// Each valid non-null address names a live 32-byte record for the call.
+    /// The stripe array contains 4096 live, 128-byte aligned counters with
+    /// the writer protocol in larp-gpu's descriptor module.
+    pub unsafe fn snapshot(
+        &self,
+        slots: Slots<'_>,
+        out: &mut [[u64; 4]],
+        stripes: *const u8,
+    ) -> u32 {
+        let (src, n, base, mask) = match slots {
+            Slots::Handles(h) => (h.as_ptr().cast(), h.len(), 0, 0),
+            Slots::Table {
+                base,
+                entries,
+                mask,
+            } => {
+                assert_ne!(base, 0);
+                (entries.as_ptr().cast(), entries.len(), base, mask)
+            }
+        };
+        assert!(n <= 32 && n == out.len());
+        // SAFETY: slice bounds checked above. Slot and stripe lifetimes are
+        // the caller's preconditions. The kernel keeps no pointers.
+        unsafe { (self.snapshot)(src, base, mask, out.as_mut_ptr().cast(), n, stripes) }
+    }
+
+    pub fn table_hash(
+        &self,
+        layout: u64,
+        count: u32,
+        entries: &[u32],
+        records: &[[u64; 4]],
+        shape: u32,
+    ) -> u64 {
+        let n = entries.len().min(records.len());
+        // SAFETY: n entries, each paired with a complete record, as for zip.
+        unsafe {
+            (self.hash)(
+                layout,
+                count,
+                entries.as_ptr(),
+                records.as_ptr().cast(),
+                n,
+                shape,
+            )
+        }
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
@@ -66,8 +201,30 @@ pub fn enable() -> std::io::Result<()> {
             }
         }};
     }
+    macro_rules! optional {
+        ($symbol:literal, $ty:ty) => {{
+            // SAFETY: the versioned memory exports match the typedefs above.
+            // A previously installed DLL simply keeps the scalar paths.
+            unsafe {
+                GetProcAddress(module, $symbol.as_ptr().cast()).map(|addr| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(addr)
+                })
+            }
+        }};
+    }
     NATIVE
         .set(Kernels {
+            scatter: optional!(c"vodka_scatter_copy_v1", Scatter),
+            diff: optional!(c"vodka_diff_runs_v1", Diff),
+            // Preserve compatibility with installed DLLs for ordinary play.
+            descriptors: if std::env::var("LARP_MACOS_EC_RECORDS").as_deref() == Ok("1") {
+                Some(DescriptorKernels {
+                    snapshot: export!(c"vodka_snapshot_v1"),
+                    hash: export!(c"vodka_table_hash_v1"),
+                })
+            } else {
+                None
+            },
             alloc: export!(c"vodka_alloc_v1"),
             free: export!(c"vodka_free_v1"),
             zlib: export!(c"vodka_zlib_v1"),

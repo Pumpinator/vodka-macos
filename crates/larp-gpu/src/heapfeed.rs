@@ -1611,8 +1611,44 @@ fn shard_bytes<'a>(scratches: &'a [Vec<u8>], w: &ShardedSmallWrite) -> &'a [u8] 
     &scratches[usize::from(w.shard)][w.scratch_off as usize..][..usize::from(w.len)]
 }
 
-/// Coalesces one conflict-free epoch. Only the final contiguous copy of a
-/// chunk touches write-combined memory. GPU copies exclude alignment padding.
+/// Send disjoint snapshots straight to the mapped cut, skipping the CPU
+/// assembly buffer. Never pass a title pointer to the native DLL: gaps
+/// require fault-tolerant reads, overlaps require chronological replay.
+fn scatter_snapshots(
+    chunk: &[CoalescedBlock],
+    writes: &[ShardedSmallWrite],
+    scratches: &[Vec<u8>],
+    dst: &mut [std::mem::MaybeUninit<u8>],
+) -> bool {
+    if dst.len() < 16 * 1024 {
+        return false;
+    }
+    let Some(api) = larp_arm64ec::kernels() else { return false };
+    let mut spans = smallvec::SmallVec::<[larp_arm64ec::CopySpan<'_>; 64]>::new();
+    let mut offset = 0;
+    for block in chunk {
+        if block.has_overlap {
+            return false;
+        }
+        let mut cursor = block.start;
+        for w in &writes[block.first..block.first + block.count] {
+            if cursor != w.at {
+                return false;
+            }
+            let bytes = shard_bytes(scratches, w);
+            spans.push(larp_arm64ec::CopySpan::new(offset, bytes));
+            cursor += bytes.len() as u64;
+            offset += bytes.len();
+        }
+        if cursor != block.end {
+            return false;
+        }
+        offset = offset.next_multiple_of(16);
+    }
+    spans.len() >= 2 && api.scatter(dst, &spans)
+}
+
+/// Coalesces one conflict-free epoch. GPU copies exclude alignment padding.
 #[allow(clippy::too_many_arguments)]
 fn flush_sharded_batch(
     writes: &mut [ShardedSmallWrite],
@@ -1649,7 +1685,8 @@ fn flush_sharded_batch(
             return;
         };
         let direct = count == 1 && !chunk[0].has_overlap && chunk[0].count == 1;
-        if !direct && block_buf.len() < bytes {
+        let scattered = !direct && scatter_snapshots(chunk, writes, scratches, data);
+        if !direct && !scattered && block_buf.len() < bytes {
             // Retain the high-water length across epochs. Never zero padding
             // again or grow geometrically beyond the submit retention cap.
             block_buf.reserve_exact(CHUNK_BUDGET - block_buf.len());
@@ -1660,7 +1697,9 @@ fn flush_sharded_batch(
         for block in chunk {
             let len = (block.end - block.start) as usize;
             let group = &mut writes[block.first..block.first + block.count];
-            let seq = if direct {
+            let seq = if scattered {
+                group.iter().map(|w| w.seq).max().expect("nonempty block")
+            } else if direct {
                 borrowed = Some(shard_bytes(scratches, &group[0]));
                 group[0].seq
             } else {
@@ -1706,11 +1745,13 @@ fn flush_sharded_batch(
             });
             rel += room;
         }
-        let src = borrowed.unwrap_or_else(|| &block_buf[..bytes]);
-        let dst = &mut data[..src.len()];
-        // SAFETY: src is either the one snapshot or the complete assembled
-        // chunk. The separate mapped cut has room for all padded blocks.
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast(), src.len()) };
+        if !scattered {
+            let src = borrowed.unwrap_or_else(|| &block_buf[..bytes]);
+            let dst = &mut data[..src.len()];
+            // SAFETY: src is either the one snapshot or the complete assembled
+            // chunk. The separate mapped cut has room for all padded blocks.
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().cast(), src.len()) };
+        }
         staging.taken(arena, number);
     }
     blocks.clear();
@@ -2512,25 +2553,17 @@ pub fn written(address: usize, len: usize, event: Event) {
                 count(REFUSED + 1, (passed - kept) as u64);
             }
         }
-        // `LARP_HEAP_DIRECT`: the memcpy order taken while the feed's lock
-        // is still held (P1: concurrent announcements' bytes land in
-        // decision order, never interleaved), the epoch entered under it
-        // too so the cut waits for these bytes.
-        let direct = if in_place.is_empty() {
-            None
-        } else {
-            Some((direct::write_order(), direct::writing(in_place.len())))
-        };
+        // Reserve overlapping destinations in decision order (P1, #5707)
+        // and enter the epoch before a submission can cut the feed.
+        let direct = (!in_place.is_empty()).then(|| direct::reserve(start, &in_place));
         drop(feed);
         held.finish();
-        // `LARP_HEAP_DIRECT`: the bytes taken in place, with no feed lock
-        // held but serialized against each other in announcement order.
-        if let Some((order, direct_epoch)) = direct {
-            for &(from, dst, len) in &in_place {
-                take(from, dst, len);
-            }
-            direct::written(direct_epoch, in_place.len());
-            drop(order);
+        if let Some(order) = direct {
+            order.copy(|| {
+                for &(from, dst, len) in &in_place {
+                    take(from, dst, len);
+                }
+            });
             in_place.clear();
         }
         // Made for a range that came out otherwise: dropped unlocked.
@@ -3675,6 +3708,9 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
     take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| guard.staging.taken(arena, number));
     let (generation, small_min, small_max) = take_all(number, &mut queued, &mut sc);
     direct::sent(queued.iter().map(|q| (q.at, q.len)), number);
+    // The sharded path is disabled while direct writes are in use. The
+    // drained spans already include all pending small writes and gaps.
+    let barrier = direct::before_send(&queued);
     let heap_info = (!queued.is_empty() || !sc.writes.is_empty()).then(|| {
         let heap = guard.heap.as_ref().expect("queued copies have a fed heap");
         (heap.start, heap.shadow.buffer.clone())
@@ -3803,6 +3839,9 @@ pub(crate) fn send(number: u64, send: impl FnOnce(&[CopyUp<&ID3D12Resource>])) {
     drop(sc);
     drop(made);
     writers_done(generation);
+    if let Some(barrier) = barrier {
+        barrier.wait();
+    }
     if queued.is_empty() {
         CHUNKS.set(chunks);
         SPARE.set(queued);

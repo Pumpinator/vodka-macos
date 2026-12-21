@@ -19,7 +19,7 @@ import setup
 
 ROOT = setup.ROOT
 HOME = setup.HOME
-PROFILE = "macdev"
+PROFILE = "release" if os.getenv("VODKA_CROSSARCH_RELEASE") == "1" else "macdev"
 BINARY = ROOT / "target/x86_64-pc-windows-gnullvm" / PROFILE / "vodka.exe"
 CROSS = "crossarch"
 KERNELS = ROOT / "target/macos/arm64ec/vodka_arm64ec.dll"
@@ -37,7 +37,7 @@ SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
 
 def binary_ready(native=False, history=False):
     # Old builds trust VirtualApple alone and can mislabel CrossArch. Check
-    # for the requested controls before reusing an existing macdev build.
+    # for the requested controls before reusing an existing build.
     if not BINARY.is_file() or not os.access(BINARY, os.X_OK) or not BINARY.stat().st_size:
         return False
     with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
@@ -188,9 +188,15 @@ def main(argv=None):
     parser.add_argument("--output", choices=tuple(setup.OUTPUT_SIZES), default="720p",
                         help="Series S output size, keeping the internal resolution at 1280x720")
     parser.add_argument("--series-x", action="store_true",
-                        help="Series X at native 1080p, hardware RT, 30 FPS cap and frame generation off")
+                        help="Series X, hardware RT, 30 FPS cap, native 1080p and no generated frames by default")
+    parser.add_argument("--1440p", dest="native_1440", action="store_true",
+                        help="Series X play or Rush Hour at native 2304x1440 (16:10)")
+    parser.add_argument("--framegen", action="store_true",
+                        help="request MetalFX 2x for Series X play or Rush Hour")
     parser.add_argument("--vsync", action="store_true",
                         help="synchronize presentation and disable tearing instead of refresh pacing")
+    parser.add_argument("--no-vsync", action="store_true",
+                        help="use refresh pacing for a Rush Hour MetalFX 2x experiment")
     parser.add_argument("--thread-qos", action="store_true",
                         help="request MetalSharp Wine's user-initiated thread QoS for both sides of a pair")
     parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
@@ -207,16 +213,24 @@ def main(argv=None):
     mode.add_argument("--run", metavar="PAIR", help="launch one side of a named comparison")
     mode.add_argument("--play", action="store_true",
                       help="play with your regular save, sound and controller in a private Wine prefix")
-    parser.add_argument("--benchmark", action="store_true", help="Replay a saved Series X route")
+    parser.add_argument("--benchmark", action="store_true", help="Run a private Series X benchmark")
+    parser.add_argument("--rush-hour", action="store_true", help="Run PengVIn's scripted gameplay benchmark")
     parser.add_argument("--record", choices=("drive", "run"))
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--name", help="Local benchmark name")
     args = parser.parse_args(argv)
+    if args.no_vsync and not (args.benchmark and args.rush_hour and args.framegen):
+        parser.error("Benchmark --no-vsync requires --rush-hour and --framegen")
     if args.benchmark:
         if not (args.play and args.series_x and args.arm64ec and args.vsync and args.thread_qos):
             parser.error("Use ./start-macos.sh --benchmark to launch the Series X preset")
-    elif args.record or args.name is not None or args.seconds is not None:
-        parser.error("--record, --name and --seconds require --benchmark")
+        if args.rush_hour and (args.record or args.seconds is not None):
+            parser.error("Rush Hour has a fixed route and duration. Omit --record and --seconds.")
+    elif args.rush_hour or args.record or args.name is not None or args.seconds is not None:
+        parser.error("--rush-hour, --record, --name and --seconds require --benchmark")
+    if args.native_1440 or args.framegen:
+        if not (args.play and args.series_x) or (args.benchmark and not args.rush_hour):
+            parser.error("--1440p and --framegen require --play --series-x or --benchmark --rush-hour")
     if args.arm64ec:
         if args.translator != CROSS or not (args.play or args.run):
             parser.error("--arm64ec requires crossarch and --play or --run")
@@ -228,6 +242,8 @@ def main(argv=None):
             parser.error("--series-x requires --output 1080p and --play or --run")
         if (args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src:
             parser.error("Use --fsr4 off for the native Series X measurement")
+        # Keep the existing Series X prefix and cache. The pipeline manifest
+        # still checks compatibility, including the selected resolution.
         variant += "-x1080"
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
@@ -254,9 +270,28 @@ def main(argv=None):
     session = None
     if args.benchmark:
         import benchmark
+        profiles = os.getenv("LARP_SHADER_PROFILES", "").strip()
+        if profiles.startswith("@"):
+            raise ValueError("Use inline LARP_SHADER_PROFILES rules for reproducible benchmarks")
+        if os.getenv("VODKA_BATCH_READBACKS") == "1" and os.getenv("LARP_BARRIER_PRUNE") != "1":
+            raise ValueError("VODKA_BATCH_READBACKS requires LARP_BARRIER_PRUNE=1")
+        if os.getenv("LARP_MACOS_RT_VERTEX_COPY") == "1" and os.getenv("LARP_MACOS_RT_SPECIALIZE") != "1":
+            raise ValueError("LARP_MACOS_RT_VERTEX_COPY requires LARP_MACOS_RT_SPECIALIZE=1")
+        if os.getenv("LARP_MACOS_FOLIAGE_V2") == "1" and os.getenv("LARP_MACOS_FOLIAGE") != "1":
+            raise ValueError("LARP_MACOS_FOLIAGE_V2 requires LARP_MACOS_FOLIAGE=1")
         with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
-            if image.find(b"LARP_MACOS_ROUTE_FILE") < 0:
+            if image.find(b"Rush Hour" if args.rush_hour else b"LARP_MACOS_ROUTE_FILE") < 0:
                 raise ValueError("Update this build with ./start-macos.sh --setup-crossarch first.")
+            if os.environ.get("LARP_HEAP_DIRECT") == "parallel" and image.find(b"LARP_HEAP_DIRECT=parallel") < 0:
+                raise ValueError("Rebuild for LARP_HEAP_DIRECT=parallel before measuring striped writes.")
+            for key in ("LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS", "VODKA_BATCH_READBACKS",
+                        "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
+                        "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
+                        "LARP_MACOS_RT_VERTEX_COPY",
+                        "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
+                        "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
+                if os.getenv(key) == "1" and image.find(key.encode()) < 0:
+                    raise ValueError(f"Rebuild with ./start-macos.sh --setup-crossarch for {key}.")
     base = HOME/"translator-comparison"
     base.mkdir(parents=True, exist_ok=True)
     # Use the same scheduling request on both sides of a comparison. Never
@@ -268,14 +303,20 @@ def main(argv=None):
     if args.series_x:
         # Use the temporal scaler as 1:1 AA. Never count interpolated frames
         # or inherit a saved FSR mode when measuring native Series X.
-        overrides.update(LARP_UPSCALER="dlss", LARP_UPSCALER_SCALE="1.0", LARP_FRAME_GENERATION="off",
+        overrides.update(LARP_RESOLUTION="2304x1440" if args.native_1440 else "1920x1080",
+                         LARP_UPSCALER="dlss", LARP_UPSCALER_SCALE="1.0",
+                         LARP_FRAME_GENERATOR="dlss", LARP_FRAME_GENERATION="2x" if args.framegen else "off",
                          LARP_FRAME_RATE="30", LARP_RT="hardware")
-    if args.vsync:
+        if args.framegen:
+            overrides["LARP_MVFG_FALLBACK"] = "0"
+            if args.benchmark and os.getenv("LARP_MACOS_INLINE_FG") == "1":
+                overrides["LARP_MACOS_INLINE_FG"] = "1"
+    if args.vsync and not args.no_vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
         build = "--setup-crossarch" if args.translator == CROSS else "--setup"
         if not BINARY.is_file() or not saved.get("game"):
-            raise ValueError(f"Run ./start-macos.sh {build} first to build the shared macdev binary.")
+            raise ValueError(f"Run ./start-macos.sh {build} first to build the shared {PROFILE} binary.")
         if not binary_ready(args.arm64ec, history):
             flag = " --no-arm64ec" if args.translator == CROSS and not args.arm64ec else ""
             raise ValueError(f"Rebuild with ./start-macos.sh {build}{flag} for the requested launch options.")
@@ -351,11 +392,37 @@ def main(argv=None):
             ):
                 env[key] = value
         if args.benchmark:
-            if os.environ.get("LARP_MACOS_FAST_RCP") == "1":
-                env["LARP_MACOS_FAST_RCP"] = "1"
-            session = benchmark.Session(HOME, args.name or "default", args.record, args.seconds)
+            if profiles:
+                env["LARP_SHADER_PROFILES"] = profiles
+            if os.environ.get("LARP_HEAP_DIRECT") == "parallel":
+                env["LARP_HEAP_DIRECT"] = "parallel"
+            for key in ("LARP_MACOS_FAST_RCP", "LARP_CLZERO_STATS",
+                        "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
+                        "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
+                        "LARP_IDLE_THREADS", "LARP_HEAP_SCATTER", "LARP_MACOS_RT_SPECIALIZE",
+                        "LARP_MACOS_RT_VERTEX_COPY",
+                        "LARP_NO_LIVE_QUADS", "LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS",
+                        "VODKA_BATCH_READBACKS", "LARP_MESH_DECLARED_PRUNE",
+                        "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH", "LARP_MACOS_SAT_MUL",
+                        "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
+                if os.environ.get(key) == "1":
+                    env[key] = "1"
+            # vodka.sh defaults to zlib-rs even when the ARM64EC DLL is
+            # loaded. Compare its native libdeflate path on an isolated
+            # benchmark save without changing ordinary play or paired runs.
+            for key, choices in (("LARP_THIN_THREADS", ("4", "5", "6", "7", "8")),
+                                 ("LARP_DSTORAGE_WORKERS", ("4", "8", "12")),
+                                 ("LARP_INFLATE", ("zlib", "libdeflate"))):
+                value = os.getenv(key)
+                if value:
+                    if value not in choices:
+                        raise ValueError(f"Benchmark {key} must be one of {', '.join(choices)}.")
+                    env[key] = value
+            session = benchmark.Session(HOME, args.name, args.record, args.seconds, rush_hour=args.rush_hour)
             data = session.data
-            session.configure(env, visuals=os.environ.get("VODKA_BENCHMARK_VISUALS") == "1")
+            session.configure(env, visuals=os.environ.get("VODKA_BENCHMARK_VISUALS") == "1",
+                              motion=os.environ.get("VODKA_BENCHMARK_MOTION") == "1",
+                              guided=os.environ.get("VODKA_BENCHMARK_GUIDED") == "1")
         else:
             data = HOME/"data"
             data.mkdir(exist_ok=True)
@@ -381,6 +448,10 @@ def main(argv=None):
     else:
         shutil.copytree(pair/"seed", home/"data")
         log = home/"game.log"
+    if session and not args.record:
+        session.cooldown_warning = host_pressure.wait_for_cooldown()
+        if session.cooldown_warning:
+            print(session.cooldown_warning + ". Keeping a standalone result.", flush=True)
     print(f"Starting {variant}. If the game stops, check this log: {log}", flush=True)
     monitor = args.benchmark or (args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1")
     with log.open("xb") as stream, host_pressure.monitor(log, monitor, benchmark=args.benchmark), \

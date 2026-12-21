@@ -9,8 +9,25 @@ import host_pressure as hp
 
 
 class Pressure(unittest.TestCase):
+    def test_replay_waits_for_two_consecutive_clear_readings(self):
+        with patch.object(hp, "Host") as create, patch.object(hp.time, "sleep") as wait:
+            host = create.return_value
+            host.sample.side_effect = [dict(heat=x) for x in [2, 0, 1, 0, 0]]
+            self.assertIsNone(hp.wait_for_cooldown())
+            self.assertEqual(wait.call_count, 4)
+            host.close.assert_called_once()
+
+    def test_unavailable_or_timed_out_pressure_warns_without_hanging(self):
+        with patch.object(hp, "Host") as create, patch.object(hp.time, "sleep") as wait:
+            host = create.return_value
+            host.sample.side_effect = [dict(heat=None), dict(heat=2)]
+            self.assertIn("unavailable", hp.wait_for_cooldown())
+            self.assertIn("did not settle", hp.wait_for_cooldown(timeout=0))
+            wait.assert_not_called()
+            self.assertEqual(host.close.call_count, 2)
+
     def test_competitors_are_limited_to_known_process_names(self):
-        with patch.object(hp.subprocess, "check_output", return_value=b" rustc\nPengVin.exe\nrustc\nother\n"):
+        with patch.object(hp.subprocess, "check_output", return_value=b" 1 rustc\n2 PengVin.exe\n3 rustc\n4 other\n"):
             self.assertEqual(hp.competing(), ["pengvin.exe", "rustc"])
         with patch.object(hp.subprocess, "check_output", side_effect=OSError):
             self.assertIsNone(hp.competing())
@@ -20,6 +37,34 @@ class Pressure(unittest.TestCase):
             with hp.monitor(None, False):
                 pass
             worker.assert_not_called()
+
+    def test_only_a_unique_vodka_process_is_sampled(self):
+        sample = {}
+        with patch.object(hp, "game_footprint", return_value=23 * 2**30) as read, \
+                patch.object(hp.subprocess, "check_output") as ps:
+            ps.return_value = b" 10 Wine\n 11 VODKA.exe\n 12 dotnet\n 13 App Name\n"
+            self.assertEqual(hp.competing(sample), ["dotnet"])
+            self.assertEqual(sample, {"game_footprint_bytes": 23 * 2**30})
+            ps.return_value += b"14 vodka.exe\n"
+            ambiguous = {}
+            self.assertEqual(hp.competing(ambiguous), ["dotnet"])
+            self.assertEqual(ambiguous, {})
+            read.assert_called_once_with(11)
+
+    def test_footprint_excludes_loading_and_shutdown(self):
+        def utc(s):
+            return f"2026-12-18T22:30:0{s}+00:00"
+
+        report = dict(start=utc(1), end=utc(4), worst_logged=[dict(when=utc(2))])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"play.host.jsonl"
+            path.write_text("".join(json.dumps(dict(
+                utc=utc(i), heat=0, pressure=1, compressed=0, competing=[],
+                swap_in=0, swap_out=0, game_footprint_bytes=n)) + "\n"
+                for i, n in enumerate([80, 25, 22, None, 90])))
+            hp.correlate(path, report, benchmark=True)
+        self.assertEqual(report["host"]["peaks"]["game_footprint_bytes"], 25)
+        self.assertEqual(report["worst_logged"][0]["host"]["game_footprint_bytes"], 22)
 
     def test_bracket_hitches_without_bridging_gaps_or_counter_resets(self):
         def utc(seconds):

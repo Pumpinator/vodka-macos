@@ -1232,14 +1232,19 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         // A window close can bypass the title's final cache save. Preserve
         // the exact key already recorded by ready() for the next launch.
         if larp_core::host::on_macos() && !p.computes() && !p.lasting() && !bulk_building() {
-            if waited >= Duration::from_millis(500)
-                && p.base.is_none()
+            let depth = adaptive::depth_replay(std::env::var("LARP_MACOS_HITCH_REPLAY").ok().as_deref());
+            if p.base.is_none()
                 && matches!(p.made.get(), Some(Some(_)))
-                && p.graphics.as_deref().is_some_and(|g| {
-                    adaptive::record_depth_stall(g, std::env::var("LARP_MACOS_HITCH_REPLAY").as_deref() == Ok("depth"))
-                })
+                && p.graphics.as_deref().is_some_and(|g| adaptive::record_depth_stall(g, depth))
             {
-                super::created::note_hitch(p.key());
+                if waited >= adaptive::hitch_threshold(depth) {
+                    super::created::note_hitch(p.key());
+                }
+                // Several sub-250 ms waits can delay one frame. Only the
+                // opt-in depth reader uses these exact, successful draws.
+                if depth && waited >= Duration::from_millis(100) {
+                    super::created::note_recent_depth(p.key());
+                }
             }
             super::blobs::note_slow_draw();
         }

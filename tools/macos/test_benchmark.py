@@ -36,22 +36,174 @@ class Route(unittest.TestCase):
     def record(self):
         return b.Session(self.home, "van", "drive", 36)
 
+    def test_rush_hour_uses_private_save_without_input_or_recording(self):
+        session = b.Session(self.home, None, None, None, rush_hour=True)
+        (session.data / "progress").write_text("autosave")
+        self.assertEqual(self.save.read_text(), "story")
+        env = {}
+        session.configure(env, guided=True)
+        self.assertEqual(env, dict(LARP_MACOS_BENCHMARK="1", LARP_HITCH_MS="1",
+                                   LARP_MACOS_ROUTE="rush-hour", LARP_MACOS_ROUTE_SECONDS="150"))
+        # Keep the exact mapped-write mode. "1" still means serial.
+        for value in ("1", "parallel"):
+            session.configure({"LARP_HEAP_DIRECT": value, "LARP_MACOS_GI_PROBES": "1", "LARP_SUBMIT_AHEAD": "1"}, guided=True)
+            self.assertEqual(session.experiments["LARP_HEAP_DIRECT"], value)
+            self.assertEqual(session.experiments["LARP_MACOS_GI_PROBES"], "1")
+            self.assertEqual(session.experiments["LARP_SUBMIT_AHEAD"], "1")
+        # No input or pose capture here. The script itself validates motion.
+        lines = list(take())[:7]
+        start = dt.datetime(2027, 1, 15, 8, tzinfo=dt.timezone.utc)
+        for i in range(1, 1501):
+            t = start + dt.timedelta(milliseconds=i * 100)
+            lines.append(f"{t.isoformat()} WARN hitch: frame interval exceeded threshold dt_ms=100 draws=4000")
+        lines.append("2027-01-15T08:02:32Z INFO benchmark end complete")
+        logfile = session.run / "game.log"
+        logfile.write_text("\n".join(lines))
+        session.finish(logfile, "binary")
+        result = json.loads((session.run / "result.json").read_text())["result"]
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual(result["frames"], 1499)
+        self.assertIsNone(result["distance_m"])
+        self.assertFalse(session.receipt.exists())
+        self.assertFalse(session.pad.exists())
+        self.assertFalse((session.run / "steering.txt").exists())
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            b.inspect(lines[:-1], "rush-hour", 150, None)
+        with self.assertRaisesRegex(ValueError, "Incomplete Rush Hour"):
+            b.inspect(take(), "rush-hour", 150, None)
+        gap = "2027-01-15T08:00:29Z INFO Rush hour: gap between script ticks t=29.42 dt=1.02"
+        drift = "2027-01-15T08:00:29Z WARN Rush hour: route disturbance t=29.42 distance_m=28.43"
+        result, _ = b.inspect(lines[:-1] + [gap, drift, lines[-1]], "rush-hour", 150, None)
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["comparable"])
+        self.assertEqual(result["frames"], 1499)
+        self.assertEqual(result["disturbances"], [
+            {"kind": "script gap", "t": 29.42, "dt": 1.02},
+            {"kind": "route", "t": 29.42, "distance_m": 28.43}])
+        pause = " INFO benchmark pose world=false inactive_reason=system_pause"
+        before = "2027-01-15T07:59:59Z" + pause
+        after = "2027-01-15T08:02:30Z" + pause
+        during = "2027-01-15T08:02:20.530000Z" + pause
+        result, _ = b.inspect([before] + lines[:-1] + [gap, after, lines[-1]], "rush-hour", 150, None)
+        self.assertTrue(result["comparable"])
+        self.assertEqual(len(result["disturbances"]), 1)
+        result, _ = b.inspect(lines[:-1] + [during, lines[-1]], "rush-hour", 150, None)
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["comparable"])
+        self.assertEqual(result["frames"], 1499)
+        self.assertEqual(result["disturbances"], [{"kind": "system pause", "t": 140.53}])
+        del lines[40]
+        result, _ = b.inspect(lines, "rush-hour", 150, None)
+        self.assertFalse(result["valid"])
+
+    def test_rush_hour_named_seed_is_verified_and_read_only(self):
+        take = self.home / "benchmarks" / "default"
+        seed = take / "seed"
+        seed.mkdir(parents=True)
+        (seed / "progress").write_text("frozen")
+        (take / "reference.json").write_text(json.dumps({"seed_sha256": b.fingerprint(seed)}))
+        session = b.Session(self.home, "default", None, None, rush_hour=True)
+        self.assertEqual((session.data / "progress").read_text(), "frozen")
+        self.assertEqual(set(take.iterdir()), {seed, take / "reference.json"})
+        (seed / "progress").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "save has changed"):
+            b.Session(self.home, "default", None, None, rush_hour=True)
+
+    def test_rush_hour_1440p_framegen_separates_game_intervals_from_presents(self):
+        session = b.Session(self.home, None, None, None, rush_hour=True)
+        session.configure({"LARP_RESOLUTION": "2304x1440", "LARP_FRAME_GENERATION": "2x"})
+        lines = [line.replace("1920x1080", "2304x1440").replace("frame_generation=off", "frame_generation=2x")
+                 for line in list(take())[:6]]
+        lines.append('2027-01-15T08:00:00Z INFO macOS frame interpolation succeeded backend="MetalFX"')
+        start = dt.datetime(2027, 1, 15, 8, tzinfo=dt.timezone.utc)
+        for i in range(1, 1501):
+            stamp = (start + dt.timedelta(milliseconds=i * 100)).isoformat()
+            lines.append(f"{stamp} WARN hitch: frame interval exceeded threshold dt_ms=100 draws=4000")
+            if i % 10 == 0:
+                lines.append(f"{stamp} INFO macOS frame rates real=10 generated=9 frames=10 seconds=1 dxr_builds_recorded=10")
+        lines.append("2027-01-15T08:02:32Z INFO benchmark end complete")
+        logfile = session.run / "game.log"
+        logfile.write_text("\n".join(lines))
+        session.finish(logfile, "binary")
+        result = json.loads((session.run / "result.json").read_text())["result"]
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual(result["preset"]["render"], "2304x1440")
+        self.assertEqual(result["preset"]["output"], "2304x1440")
+        self.assertEqual(result["preset"]["frame_generation"], "2x")
+        self.assertEqual(result["frames"], 1499)
+        self.assertEqual(result["presentation"]["native_fps"], 10)
+        self.assertEqual(result["presentation"]["generated_fps"], 9)
+        self.assertEqual(result["presentation"]["present_fps"], 19)
+        for before, after in [('backend="MetalFX"', 'backend="MVFG"'), ("generated=9", "generated=0"),
+                              ("input=2304x1440", "input=1920x1080"), ("output=2304", "output=2560"),
+                              ("frames=10", "frames=19"), ("frame_generation=2x", "frame_generation=off")]:
+            with self.subTest(before=before):
+                changed = [line.replace(before, after) for line in lines]
+                result, _ = b.inspect(changed, "rush-hour", 150, None, resolution="2304x1440", frame_generation="2x")
+                self.assertFalse(result["valid"])
+
+    def test_incomplete_run_keeps_gpu_fault_and_route_reason(self):
+        lines = ["[ERROR] ExecuteCL MTL4 completion error", "kIOGPUCommandBufferCallbackErrorPageFault",
+                 "2027-01-15T08:00:00Z INFO benchmark begin 999",
+                 "2027-01-15T08:00:18Z INFO benchmark end Rush Hour interrupted"]
+        with self.assertRaisesRegex(ValueError, r"incomplete .*Rush Hour interrupted, GPU failure .*address fault"):
+            b.inspect(lines, "rush-hour", 150, None)
+        with self.assertRaisesRegex(ValueError, r"incomplete \(Rush Hour interrupted\)"):
+            b.inspect(lines[2:], "rush-hour", 150, None)
+
+    def test_gpu_fault_at_load_or_after_timing_invalidates_complete_run(self):
+        for fault in ("[ERROR] ExecuteCL MTL4 completion error", "kIOGPUCommandBufferCallbackErrorPageFault"):
+            # A post-window GPU failure can follow the closing interval.
+            for lines in ([fault, *take()], [*take(), "2027-01-15T08:00:07Z INFO benchmark pose", fault]):
+                result, _ = b.inspect(lines, "drive", 6, None)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["comparable"])
+                self.assertTrue(any("GPU failure" in reason for reason in result["reasons"]))
+
     def test_visuals_only_on_replay_and_never_eligible_for_timing(self):
         session = self.record()
         recording = {}
-        session.configure(recording, visuals=True)
+        session.configure(recording, visuals=True, motion=True)
         self.assertNotIn("LARP_CAPTURE", recording)
+        self.assertNotIn("LARP_CAPTURE_FRAMES", recording)
         session.reference = {"route": "drive"}
         normal = {}
-        session.configure(normal)
+        session.configure(normal, motion=True)
         self.assertNotIn("LARP_CAPTURE", normal)
-        replay = {"LARP_MACOS_FAST_RCP": "1"}
-        session.configure(replay, visuals=True)
+        self.assertNotIn("LARP_CAPTURE_FRAMES", normal)
+        direct = {"LARP_ONE_QUEUE": "1", "LARP_HEAP_DIRECT": "1", "LARP_OBJECT_DIRECT": "1",
+                  "LARP_MACOS_RT_SPECIALIZE": "1", "LARP_MACOS_RT_VERTEX_COPY": "1",
+                  "LARP_MACOS_FOLIAGE": "1", "LARP_MACOS_FOLIAGE_V2": "1",
+                  "LARP_TEXTURE_AT_CACHE": "1", "LARP_PIXEL_WAVE_SKIP": "1", "LARP_WATER_TAPS": "1",
+                  "LARP_SUN_TILE_PACK": "1",
+                  "LARP_MACOS_NATIVE_F16": "widen", "LARP_THIN_THREADS": "6",
+                  "LARP_THIN_PRIORITY": "normal", "LARP_DSTORAGE_WORKERS": "8",
+                  "LARP_MACOS_HITCH_REPLAY": "history", "LARP_INFLATE": "libdeflate"}
+        session.configure(direct.copy())
+        self.assertEqual(session.experiments, direct)
+        replay = {"LARP_MACOS_FAST_RCP": "1", "LARP_MACOS_NATIVE_F16": "extended",
+                  "LARP_MACOS_FOLIAGE": "1", "LARP_MACOS_EC_RECORDS": "1",
+                  "LARP_BARRIER_PRUNE": "1", "VODKA_BATCH_READBACKS": "1",
+                  "LARP_MESH_DECLARED_PRUNE": "1", "LARP_MACOS_MESH_PACK": "1", "LARP_MACOS_MESH_DEPTH": "1",
+                  "LARP_MACOS_SAT_MUL": "1", "LARP_MACOS_WAVE_PAIR": "1", "LARP_MACOS_MASK32": "1"}
+        replay.update(LARP_SHADER_PROFILES="*=wideloads", LARP_MACOS_VIEW_SCAN="1")
+        session.configure(replay, visuals=True, motion=True)
+        self.assertEqual(session.experiments["LARP_SHADER_PROFILES"], "*=wideloads")
+        self.assertEqual(session.experiments["LARP_MACOS_VIEW_SCAN"], "1")
+        self.assertEqual(replay["LARP_CAPTURE_FRAMES"], "24")
+        self.assertEqual(session.experiments["VODKA_BENCHMARK_MOTION"], "1")
         folder = session.run / "visuals"
         self.assertTrue(folder.is_dir())
         self.assertEqual(replay["LARP_CAPTURE"], b.win_path(folder))
         self.assertEqual(replay["LARP_CAPTURE_FULLRES"], "1")
         self.assertEqual(session.experiments["LARP_MACOS_FAST_RCP"], "1")
+        self.assertEqual(session.experiments["LARP_MACOS_NATIVE_F16"], "extended")
+        self.assertEqual(session.experiments["LARP_MACOS_FOLIAGE"], "1")
+        self.assertEqual(session.experiments["LARP_MACOS_EC_RECORDS"], "1")
+        self.assertEqual(session.experiments["VODKA_BATCH_READBACKS"], "1")
+        for key in ("LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
+                    "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32"):
+            self.assertEqual(session.experiments[key], "1")
         result = dict(start="2027-01-15T08:00:00Z", end="2027-01-15T08:00:06Z",
                       comparable=True, reasons=[])
         b.check_conditions(result, session.run / "game.host.jsonl", session.experiments)
@@ -66,8 +218,8 @@ class Route(unittest.TestCase):
         logfile.write_text("\n".join(take()))
         sidecar = logfile.with_suffix(".host.jsonl")
         sidecar.write_text("".join(json.dumps(dict(utc=f"2027-01-15T08:00:0{t}+00:00",
-                         heat=t, pressure=1, compressed=1, competing=[name])) + "\n"
-                         for t, name in [(2, "rustc"), (6, "cargo")]))
+                         heat=min(t, 2), pressure=1, compressed=1, competing=[name], swap_out=t * 2**20)) + "\n"
+                         for t, name in [(1, "rustc"), (2, "rustc"), (5, "rustc"), (6, "cargo")]))
         session.finish(logfile, "binary")
         report = json.loads((session.destination / session.run.name / "result.json").read_text())
         self.assertEqual(report["experiments"], {"LARP_MACOS_RT_REUSE": "1"})
@@ -76,6 +228,9 @@ class Route(unittest.TestCase):
         self.assertFalse(result["comparable"])
         self.assertEqual(result["host"]["competing"], ["rustc"])
         self.assertEqual(result["host"]["peaks"]["heat"], 2)
+        self.assertEqual(result["host"]["swap_out_bytes"], 2**20)
+        self.assertTrue(any("swapped out 1.00 MiB" in s for s in result["reasons"]))
+        self.assertIn("Thermal pressure reached level 2 during gameplay", result["reasons"])
         with (session.destination / session.run.name / "frames.csv").open() as stream:
             frames = list(csv.DictReader(stream))
         self.assertEqual(len(frames), result["frames"])

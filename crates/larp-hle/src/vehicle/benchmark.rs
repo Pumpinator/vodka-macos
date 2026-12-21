@@ -59,6 +59,14 @@ pub(crate) fn benchmark_spawn() -> Option<bool> {
     .flatten()
 }
 
+/// Reuse the same checked, image-specific transform as the scoring samples.
+/// Steering only reads it while replaying an isolated driving benchmark.
+pub(crate) fn benchmark_driver_xy() -> Option<[f32; 2]> {
+    let pose = SOURCE.get()?.sample()?;
+    let [x, y, _] = pose.xyz?;
+    (pose.world == Some(true) && pose.seated == Some(true)).then_some([x, y])
+}
+
 pub(crate) fn benchmark_tick() {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let Some(source) = SOURCE.get() else { return };
@@ -101,19 +109,24 @@ impl Source {
         let base = self.base;
         // Same gates as vehicle::in_play, with checked copies and a distinct
         // unknown state when the memory isn't readable during a load.
-        for offset in [
-            super::UI_FRONTEND_ACTIVE,
-            super::USER_PAUSE,
-            super::MENU_PAUSE,
-            super::SYS_PAUSE,
+        // The highway can keep presenting frames while simulation is
+        // paused. Report the first closed gate without sampling extra state.
+        for (offset, reason) in [
+            (super::UI_FRONTEND_ACTIVE, "frontend"),
+            (super::USER_PAUSE, "user_pause"),
+            (super::MENU_PAUSE, "menu_pause"),
+            (super::SYS_PAUSE, "system_pause"),
         ] {
             if read::<1>(base, offset)? != [0] {
-                return Some(Pose::inactive());
+                return Some(Pose::inactive(reason));
             }
         }
         let ped = u64::from_le_bytes(read(base, super::LOCAL_PLAYER)?);
-        if ped == 0 || crate::mouselook::map_active() {
-            return Some(Pose::inactive());
+        if ped == 0 {
+            return Some(Pose::inactive("no_player"));
+        }
+        if crate::mouselook::map_active() {
+            return Some(Pose::inactive("map"));
         }
         if !super::ptr_ok(ped) {
             return None;
@@ -142,6 +155,7 @@ impl Source {
         }
         Some(Pose {
             world: Some(true),
+            inactive_reason: None,
             seated,
             xyz,
             time,
@@ -186,6 +200,7 @@ fn weather(count: u32, raw: [u8; 12]) -> Option<(i32, i32, f32)> {
 #[derive(Default)]
 struct Pose {
     world: Option<bool>,
+    inactive_reason: Option<&'static str>,
     seated: Option<bool>,
     xyz: Option<[f32; 3]>,
     time: Option<(i32, i32)>,
@@ -193,9 +208,10 @@ struct Pose {
 }
 
 impl Pose {
-    fn inactive() -> Self {
+    fn inactive(reason: &'static str) -> Self {
         Self {
             world: Some(false),
+            inactive_reason: Some(reason),
             ..Self::default()
         }
     }
@@ -220,7 +236,11 @@ impl fmt::Display for Pose {
         match self.weather {
             Some((prev, next, blend)) => write!(f, " weather={prev} next={next} blend={blend:.3}"),
             None => f.write_str(" weather=unknown next=unknown blend=unknown"),
+        }?;
+        if let Some(reason) = self.inactive_reason {
+            write!(f, " inactive_reason={reason}")?;
         }
+        Ok(())
     }
 }
 
@@ -276,6 +296,7 @@ mod tests {
         blend[8..12].copy_from_slice(&0.125_f32.to_le_bytes());
         let pose = Pose {
             world: Some(true),
+            inactive_reason: None,
             seated: Some(true),
             xyz: Some([-60.75, 94.5, 7.0]),
             time: clock(date),
@@ -286,11 +307,9 @@ mod tests {
             "world=true seated=true x=-60.750 y=94.500 z=7.000 hour=14 minute=9 \
              weather=7 next=8 blend=0.125"
         );
-        assert!(
-            Pose::inactive()
-                .to_string()
-                .starts_with("world=false seated=unknown x=unknown")
-        );
+        let paused = Pose::inactive("system_pause").to_string();
+        assert!(paused.starts_with("world=false seated=unknown x=unknown"));
+        assert!(paused.ends_with(" inactive_reason=system_pause"));
         assert!(
             Pose::default()
                 .to_string()

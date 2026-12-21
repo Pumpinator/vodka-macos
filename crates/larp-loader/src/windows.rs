@@ -90,7 +90,8 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // Apple rewrites zeroing loops separately. Still honor the opt-in
         // instruction counters so CrossArch can be measured independently.
         crate::console_insn::maybe_start_clzero_stats_reporter();
-        let wanted = crate::rosetta::wanted();
+        let mut wanted = crate::rosetta::wanted();
+        wanted.insertq &= !loaded.info.is_dll();
         if wanted.any() {
             // SAFETY: just mapped, and no title code has run.
             let patched = unsafe { crate::rosetta::patch_image(loaded.base(), &loaded.info, wanted) };
@@ -104,6 +105,13 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     } else {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::console_insn::patch_clzero_loops(loaded.base(), &loaded.info) }?;
+    }
+    if !loaded.info.is_dll() && larp_core::host::on_macos()
+        && std::env::var("LARP_MACOS_BENCHMARK").as_deref() == Ok("1")
+        && std::env::var("LARP_MACOS_ROUTE").as_deref() == Ok("rush-hour")
+    {
+        // SAFETY: main image mapped, with redirected TLS, before entry.
+        unsafe { crate::rush::install(loaded.base(), &loaded.info) }?;
     }
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),

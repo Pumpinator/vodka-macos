@@ -26,6 +26,17 @@ def reading(line):
     if (not all(isinstance(x, (int, float)) and math.isfinite(x) and x >= 0 for x in sample.values())
             or sample["gpu_active"] > 1):
         raise ValueError("missing GPU clock data")
+    # Fanless machines and older macmon versions omit this field. Retain
+    # numeric fan indices only, regardless of the ordering of sensor rows.
+    fans = raw.get("fans")
+    if isinstance(fans, list):
+        for row in fans:
+            if not isinstance(row, dict):
+                continue
+            name, rpm = row.get("name"), row.get("rpm")
+            if (isinstance(name, str) and name in ("fan0", "fan1")
+                    and type(rpm) in (int, float) and 0 <= rpm <= 20000):
+                sample[name + "_rpm"] = rpm
     return dict(utc=stamp.isoformat(), **sample)
 
 
@@ -87,5 +98,8 @@ def summarize(log, result):
             return dict(min=min(values), median=statistics.median(values), max=max(values))
         result["clocks"] = dict(samples=len(samples), **{name: span(name) for name in
                                 ("gpu_mhz", "gpu_active", "gpu_w", "cpu_w", "gpu_c", "cpu_c")})
+        for name in ("fan0_rpm", "fan1_rpm"):
+            if all(name in s for s in samples):
+                result["clocks"][name] = span(name)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         print(f"Clock report unavailable ({exc})", file=sys.stderr)

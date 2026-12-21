@@ -3058,6 +3058,9 @@ impl TransientTableCache {
 
     #[inline]
     fn hash(layout: u64, count: u32, entries: &[u32], records: &[[u64; 4]]) -> u64 {
+        if let Some(api) = crate::descriptor::native_descriptors(entries.len().min(records.len())) {
+            return api.table_hash(layout, count, entries, records, TABLE_SHAPE);
+        }
         let mut h = layout ^ u64::from(count);
         for (&entry, record) in entries.iter().zip(records) {
             for word in [u64::from(entry & TABLE_SHAPE), record[0], record[1], record[2], record[3]] {

@@ -1420,7 +1420,7 @@ fn write_words_in_table(handle: u64, i: u32, generation: u32, carried: Option<[u
 /// generation, as one aligned 16-byte load ([`read_words`]), which the
 /// processors with AVX the title needs carry out whole; against those
 /// stores it reads the record before or after, never a mix.
-#[repr(align(128))]
+#[repr(C, align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
 // A 64-slot stride made unrelated descriptors 2 KiB apart contend on
 // the same writer. Mix in the page of slots too, so equal offsets in
@@ -1881,11 +1881,19 @@ pub(crate) fn read_records_table_batch(table: u64, entries: &[u32], index_mask: 
         out.fill([0; 4]);
         return;
     }
+    let handle = |&entry: &u32| table.checked_add(u64::from(entry & index_mask) * 32).unwrap_or(0);
+    if let Some(api) = native_descriptors(entries.len()) {
+        for (chunk, dst) in entries.chunks(32).zip(out.chunks_mut(32)) {
+            let slots = larp_arm64ec::Slots::Table { base: table, entries: chunk, mask: index_mask };
+            snapshot_native(api, slots, dst, |i| handle(&chunk[i]));
+        }
+        return;
+    }
     read_records_batch(
         entries,
         out,
         direct_records(),
-        |&entry| table.checked_add(u64::from(entry & index_mask) * 32).unwrap_or(0),
+        handle,
         read_words::<8>,
     );
 }
@@ -1895,7 +1903,41 @@ pub(crate) fn read_records_table_batch(table: u64, entries: &[u32], index_mask: 
 #[inline]
 pub(crate) fn read_records_handles(handles: &[u64], out: &mut [[u64; 4]]) {
     assert_eq!(handles.len(), out.len());
+    if let Some(api) = native_descriptors(handles.len()) {
+        for (chunk, dst) in handles.chunks(32).zip(out.chunks_mut(32)) {
+            snapshot_native(api, larp_arm64ec::Slots::Handles(chunk), dst, |i| chunk[i]);
+        }
+        return;
+    }
     read_records_batch(handles, out, direct_records(), |&handle| handle, read_words::<8>);
+}
+
+#[inline]
+pub(crate) fn native_descriptors(n: usize) -> Option<&'static larp_arm64ec::DescriptorKernels> {
+    // Avoid crossing the x64/ARM64EC boundary for individual views.
+    if n < 8 { return None; }
+    larp_arm64ec::kernels()?.descriptors.as_ref()
+}
+
+#[inline]
+fn snapshot_native(
+    api: &larp_arm64ec::DescriptorKernels,
+    slots: larp_arm64ec::Slots<'_>,
+    out: &mut [[u64; 4]],
+    handle: impl Fn(usize) -> u64,
+) {
+    const {
+        assert!(STRIPES == 4096 && STRIPE_WRITERS == 0xffff);
+        assert!(std::mem::size_of::<Stripe>() == 128 && std::mem::offset_of!(Stripe, 0) == 0);
+    }
+    // SAFETY: same live 32-byte slots as read_records_batch. The static array
+    // has the counter layout above, and only atomic accesses are made to it.
+    let mut retry = unsafe { api.snapshot(slots, out, STRIPE.as_ptr().cast()) };
+    while retry != 0 {
+        let i = retry.trailing_zeros() as usize;
+        out[i] = record_words(handle(i));
+        retry &= retry - 1;
+    }
 }
 
 #[inline]

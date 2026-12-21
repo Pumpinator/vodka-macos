@@ -351,6 +351,11 @@ use Class::*;
 // Classify by use, independently of whether a setting happens to be on today.
 const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/bitcode.rs", "metal_reciprocals", "REQUESTED", EnvCache("LARP_MACOS_FAST_RCP")),
+    ("emit/bitcode.rs", "metal_saturated_products", "REQUESTED", EnvCache("LARP_MACOS_SAT_MUL")),
+    ("emit/bitcode.rs", "metal_prefix_masks", "REQUESTED", EnvCache("LARP_MACOS_MASK32")),
+    ("emit/lower.rs", "metal_split_unorm", "ON", EnvCache("LARP_MACOS_SPLIT_UNORM")),
+    ("emit/bitcode/opt.rs", "metal_interval_scan", "ON", EnvCache("LARP_MACOS_VIEW_SCAN")),
+    ("emit/lower.rs", "metal_wave_pair", "REQUESTED", EnvCache("LARP_MACOS_WAVE_PAIR")),
     ("emit/bitcode/opt/metal_pages.rs", "enabled", "ON", EnvCache("LARP_MACOS_PAGE_READS")),
     ("emit/abi.rs", "unified", "ON", EnvCache("LARP_UNIFIED_ABI_PLANNER")),
     (
@@ -622,6 +627,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_MESH_EXACT"),
     ),
     ("emit/mesh_link.rs", "mesh_declared_prune_enabled", "ON", EnvCache("LARP_MESH_DECLARED_PRUNE")),
+    ("emit/mesh_size.rs", "pack_enabled", "ON", EnvCache("LARP_MACOS_MESH_PACK")),
     ("emit/mesh_link.rs", "tls", "INPUTS", ThreadScope),
     ("emit/mesh_link.rs", "tls", "IDLE_CLIP_OUT", ThreadScope),
     ("emit/mesh_link.rs", "tls", "PACKED", ThreadScope),

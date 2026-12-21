@@ -21,6 +21,7 @@ POSE = "benchmark pose "
 FIELD = re.compile(r'\b(\w+)="?([^"\s]+)')
 OPEN_TAIL = 1 / 30 + .000002  # one capped frame plus timestamp rounding
 OPENING_SECONDS = 10
+RUSH_HOUR = "rush-hour"
 
 
 def _pose(fields, t, missing):
@@ -124,15 +125,20 @@ def draw_timing(rows):
 def score(lines: Iterable[str], start: float, end: float, route: str, reference: dict | None = None,
           *, frame_rows=None) -> dict:
     seconds = end - start
-    if route not in ("drive", "run") or not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError("Expected a drive or run route and a finite positive duration")
+    if route not in ("drive", "run", RUSH_HOUR) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Expected a known benchmark route and a finite positive duration")
+    # Rush Hour changes vehicles and goes on foot. Its script checks the
+    # live player and camera against the route before allowing completion.
+    scripted = route == RUSH_HOUR
+    if scripted and reference is not None:
+        raise ValueError("Rush Hour does not use a recorded input reference")
     drive = route == "drive"
     frames, poses, rows = [], [], []
     closing = None
     missing, reasons = set(), set()
     try:
         for line in rates.checked_lines(lines):
-            if HITCH not in line and POSE not in line:
+            if HITCH not in line and (scripted or POSE not in line):
                 continue
             try:
                 stamp = rates.timestamp(line.split()[0])
@@ -183,7 +189,7 @@ def score(lines: Iterable[str], start: float, end: float, route: str, reference:
             or any(t <= prev or abs(t - prev - ms / 1000) > .025
                    for (prev, _), (t, ms) in zip(frames, frames[1:]))):
         missing.add("Incomplete frame intervals, capture every frame with LARP_HITCH_MS=1")
-    if (len(poses) < max(2, 1.5 * seconds) or poses[0]["t"] > .8 or seconds - poses[-1]["t"] > .8
+    if not scripted and (len(poses) < max(2, 1.5 * seconds) or poses[0]["t"] > .8 or seconds - poses[-1]["t"] > .8
             or any(not .4 <= b["t"] - a["t"] <= 1.25 for a, b in zip(poses, poses[1:]))):
         missing.add("Incomplete 2 Hz pose capture")
     distance = moving = 0.0
@@ -195,7 +201,7 @@ def score(lines: Iterable[str], start: float, end: float, route: str, reference:
         distance += step
         if step > elapsed:
             moving += elapsed
-    if distance < (3 if drive else 1.5) * seconds or moving < .5 * seconds:
+    if not scripted and (distance < (3 if drive else 1.5) * seconds or moving < .5 * seconds):
         reasons.add("Insufficient sustained motion")
 
     # Count Presents in [start, end) for throughput. For latency count
@@ -217,7 +223,7 @@ def score(lines: Iterable[str], start: float, end: float, route: str, reference:
         frame_rows.extend(rows)
     result = dict(route=route, seconds=round(seconds, 6), frames=len(frames), samples=poses,
                   draws=draw_timing(rows),
-                  distance_m=round(distance, 3), complete=not missing, fps_by_second=per_second,
+                  distance_m=None if scripted else round(distance, 3), complete=not missing, fps_by_second=per_second,
                   fps=round(len(frames) / seconds, 3),
                   p95_ms=intervals[math.ceil(.95 * count) - 1] if count else 0.0,
                   p99_ms=intervals[math.ceil(.99 * count) - 1] if count else 0.0,

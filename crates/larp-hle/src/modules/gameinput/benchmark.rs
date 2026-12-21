@@ -5,9 +5,15 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+mod guidance;
+
 static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
 struct Session {
+    rush: bool,
+    output: [u32; 2],
+    framegen: bool,
+    exit_at: Option<u64>,
     drive: bool,
     duration: u64,
     start: Option<u64>,
@@ -25,6 +31,7 @@ struct Track {
     events: Vec<(u64, PadState)>,
     index: usize,
     current: PadState,
+    guidance: Option<guidance::Driver>,
 }
 
 impl Track {
@@ -94,9 +101,11 @@ pub(super) fn arm() {
     if std::env::var("LARP_MACOS_BENCHMARK").as_deref() != Ok("1") || !larp_core::host::on_macos() {
         return;
     }
-    let drive = match std::env::var("LARP_MACOS_ROUTE").as_deref() {
+    let route = std::env::var("LARP_MACOS_ROUTE");
+    let rush = route.as_deref() == Ok("rush-hour");
+    let drive = match route.as_deref() {
         Ok("drive") => true,
-        Ok("run") => false,
+        Ok("run" | "rush-hour") => false,
         _ => return,
     };
     let Some(seconds @ 10..=600) = std::env::var("LARP_MACOS_ROUTE_SECONDS")
@@ -106,18 +115,44 @@ pub(super) fn arm() {
         return finish("invalid route duration");
     };
     let duration = seconds * 1_000_000;
-    let replay = if std::env::var("LARP_MACOS_RECORD_PAD").as_deref() == Ok("1") {
+    let replay = if rush {
+        if seconds != 150 {
+            return finish("invalid Rush Hour duration");
+        }
+        None
+    } else if std::env::var("LARP_MACOS_RECORD_PAD").as_deref() == Ok("1") {
         None
     } else {
-        let track = std::env::var_os("LARP_MACOS_ROUTE_FILE")
+        let Some(mut track) = std::env::var_os("LARP_MACOS_ROUTE_FILE")
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| Track::read(&text, duration));
-        if track.is_none() {
+            .and_then(|text| Track::read(&text, duration))
+        else {
             return finish("invalid replay");
+        };
+        if let Some(path) = std::env::var_os("LARP_MACOS_GUIDE_FILE") {
+            let Some(driver) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| guidance::Driver::read(&text, duration))
+                .filter(|_| drive)
+            else {
+                return finish("invalid driving guide");
+            };
+            tracing::info!("benchmark steering guidance armed");
+            track.guidance = Some(driver);
         }
-        track
+        Some(track)
     };
+    let output = match (rush, std::env::var("LARP_RESOLUTION").as_deref()) {
+        (true, Ok("2304x1440")) => [2304, 1440],
+        (_, Ok("1920x1080") | Err(_)) => [1920, 1080],
+        _ => return finish("invalid benchmark resolution"),
+    };
+    let framegen = rush && std::env::var("LARP_FRAME_GENERATION").as_deref() == Ok("2x");
     let _ = SESSION.set(Mutex::new(Session {
+        rush,
+        output,
+        framegen,
+        exit_at: None,
         drive,
         duration,
         start: None,
@@ -136,13 +171,27 @@ pub(super) fn picker() -> bool {
         return false;
     };
     let state = lock(session);
-    let route = if state.drive { "Drive" } else { "Run" };
-    let action = if state.replay.is_some() {
+    let route = if state.rush {
+        "Rush Hour"
+    } else if state.drive {
+        "Drive"
+    } else {
+        "Run"
+    };
+    let action = if state.rush {
+        "Automatic"
+    } else if state.replay.is_some() {
         "Replay"
     } else {
         "Record"
     };
     let seconds = state.duration / 1_000_000;
+    let [w, h] = state.output;
+    let rate = if state.framegen {
+        "30 FPS + 2x FG"
+    } else {
+        "30 FPS cap"
+    };
     let row = |band, tone, text| Row {
         band,
         spans: vec![Span {
@@ -167,7 +216,7 @@ pub(super) fn picker() -> bool {
             row(
                 Band::Plain,
                 Tone::Text,
-                "1080p native    Hardware RT    30 FPS cap".into(),
+                format!("{w}x{h} native   Hardware RT   {rate}"),
             ),
             row(
                 Band::Plain,
@@ -214,7 +263,20 @@ pub(super) fn apply(
         return PadState::default();
     }
     if state.start.is_none() {
-        let rendered = larp_gpu::dlss::evaluated_sizes() == Some([1920, 1080, 1920, 1080]);
+        let [w, h] = state.output;
+        let sizes = larp_gpu::dlss::evaluated_sizes();
+        let rendered = sizes == Some([w, h, w, h]);
+        if state.rush && sizes.is_some() && !rendered {
+            tracing::error!(
+                ?sizes,
+                w,
+                h,
+                "Rush Hour requires native render and output sizes"
+            );
+            state.finished = true;
+            finish("unexpected render size");
+            return PadState::default();
+        }
         if Instant::now() > state.deadline {
             state.finished = true;
             finish("no gameplay");
@@ -227,7 +289,21 @@ pub(super) fn apply(
             let control = !holding && spawn.is_some() && crate::mouselook::benchmark_camera_ready();
             if state.ready.settled(now, rendered, control) {
                 let layout = crate::native_actions::pad_layout(crate::vehicle::Seat::Driver);
-                if state.drive && (layout.source(9) != 9 || layout.source(12) != 12) {
+                if state.rush {
+                    // Rush Hour starts on foot. A vehicle save can stay in
+                    // the parked camera forever. Tap Y once and let the full
+                    // dismount animation finish before the teleport.
+                    if spawn == Some(true) {
+                        state.exit_at.get_or_insert(now);
+                    } else if larp_loader::rush::arm() {
+                        state.start = Some(now);
+                        state.deadline = Instant::now() + Duration::from_secs(330);
+                        tracing::info!("Rush Hour controller armed");
+                    } else {
+                        state.finished = true;
+                        finish("Rush Hour unavailable");
+                    }
+                } else if state.drive && (layout.source(9) != 9 || layout.source(12) != 12) {
                     state.finished = true;
                     finish("drive benchmark requires LT and RT pedals");
                 } else if spawn != Some(state.drive) {
@@ -239,6 +315,20 @@ pub(super) fn apply(
                 }
             }
         }
+        if state.start.is_none()
+            && state
+                .exit_at
+                .is_some_and(|t| now.saturating_sub(t) < 220_000)
+            && !holding
+            && !state.finished
+        {
+            state.ready = Ready::default();
+            keys.clear();
+            return PadState {
+                buttons: 1 << 5,
+                ..PadState::default()
+            };
+        }
         // Player A must get through at the picker. Once the world is drawn
         // no manual approach can move the start away from the frozen save.
         if rendered && state.start.is_none() {
@@ -247,9 +337,57 @@ pub(super) fn apply(
         }
     }
     let Some(start) = state.start else { return pad };
+    if state.rush {
+        use larp_loader::rush::Sample;
+        keys.clear();
+        if holding {
+            state.finished = true;
+            finish("Rush Hour lost input");
+            return PadState::default();
+        }
+        if Instant::now() > state.deadline {
+            state.finished = true;
+            finish("Rush Hour timed out");
+            return PadState::default();
+        }
+        return match larp_loader::rush::sample() {
+            Sample::Running(input, measured) => {
+                if measured && state.logged == 0 {
+                    state.logged = 1;
+                    tracing::info!("benchmark begin {now}");
+                }
+                let foot = crate::native_actions::pad_layout(crate::vehicle::Seat::None);
+                PadState {
+                    buttons: rush_buttons(foot, input.buttons),
+                    left_trigger: input.left_trigger,
+                    right_trigger: input.right_trigger,
+                    left_x: input.left_x,
+                    left_y: input.left_y,
+                    right_x: input.right_x,
+                    right_y: input.right_y,
+                }
+            }
+            Sample::Done(success) => {
+                state.finished = true;
+                finish(if success {
+                    "complete"
+                } else {
+                    "Rush Hour interrupted"
+                });
+                PadState::default()
+            }
+        };
+    }
     let us = now.saturating_sub(start);
     if us >= state.duration {
         state.finished = true;
+        if let Some(driver) = state
+            .replay
+            .as_ref()
+            .and_then(|track| track.guidance.as_ref())
+        {
+            tracing::info!("benchmark steering updates {}", driver.updates);
+        }
         if state.replay.is_none() {
             tracing::info!("benchmark recorded {}", state.logged);
         }
@@ -263,7 +401,11 @@ pub(super) fn apply(
             finish("interrupted replay");
             return PadState::default();
         }
-        return track.at(us);
+        let mut replay = track.at(us);
+        if let Some(driver) = &mut track.guidance {
+            driver.adjust(us, &mut replay, crate::vehicle::benchmark_driver_xy);
+        }
+        return replay;
     }
     // Include t=0 even if a trigger was held through the loading screen.
     // Only the final pad state is stored, never raw keys or mouse events.
@@ -284,9 +426,32 @@ pub(super) fn apply(
     pad
 }
 
+// PengVIn's standard layout uses A to vault and X to place charges. With
+// the alternate layout those buttons sprint and jump. Translate those two
+// actions before polling, leaving the player's own settings unchanged.
+fn rush_buttons(foot: crate::native_actions::PadLayout, buttons: u32) -> u32 {
+    match buttons {
+        super::A => super::mnk::route_bits(foot, super::X),
+        super::X => super::mnk::route_bits(foot, super::B),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rush_hour_vault_and_place_follow_foot_layout() {
+        use super::super::{A, B, X, Y};
+        use crate::native_actions::PadLayout;
+        let standard = PadLayout::with_routes(&[(6, 10), (5, 7), (7, 6), (10, 5)]);
+        assert_eq!(rush_buttons(standard, A), A);
+        assert_eq!(rush_buttons(standard, X), X);
+        assert_eq!(rush_buttons(PadLayout::default(), A), X);
+        assert_eq!(rush_buttons(PadLayout::default(), X), B);
+        assert_eq!(rush_buttons(PadLayout::default(), Y), Y);
+    }
 
     #[test]
     fn waits_for_render_then_three_continuous_seconds_of_control() {

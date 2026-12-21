@@ -44,7 +44,7 @@ class Start(unittest.TestCase):
 
     def invoke(self, *args, entry="start-macos.sh", **env):
         return subprocess.run([self.root/entry, *args], cwd=self.root.parent, env={**self.env, **env},
-                              text=True, capture_output=True)
+                              stdin=subprocess.DEVNULL, text=True, capture_output=True)
 
     def options(self, *args, **kwargs):
         result = self.invoke(*args, **kwargs)

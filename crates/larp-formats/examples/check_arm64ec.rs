@@ -47,6 +47,151 @@ fn decode(d: &mut Decompressor) {
     assert_eq!(d.zlib(&stream, &mut buf), Err(larp_deflate::Error(1)));
 }
 
+fn check_descriptors(api: &larp_arm64ec::DescriptorKernels) {
+    use larp_arm64ec::Slots;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    #[repr(C, align(128))]
+    struct Counter(AtomicU64);
+    #[repr(align(16))]
+    struct Table([[u64; 4]; 32]);
+    let counters: Vec<_> = (0..4096).map(|_| Counter(AtomicU64::new(0))).collect();
+    let table = Table(std::array::from_fn(|i| [i as u64, !0, 7, 9]));
+    let base = table.0.as_ptr() as u64;
+    let entries: [u32; 32] = std::array::from_fn(|i| 0xfabd0000 | (31 - i as u32));
+    let mut out = [[0; 4]; 32];
+    let snapshot = |slots, dst: &mut [[u64; 4]]| {
+        // SAFETY: the live aligned table holds every valid slot below. The
+        // counters have the same stride and writer layout as the GPU crate.
+        unsafe { api.snapshot(slots, dst, counters.as_ptr().cast()) }
+    };
+    assert_eq!(
+        snapshot(
+            Slots::Table {
+                base,
+                entries: &entries,
+                mask: 0xffff
+            },
+            &mut out
+        ),
+        0
+    );
+    assert!(out.iter().eq(table.0.iter().rev()));
+    let mut hash = 123u64 ^ 32;
+    for (e, r) in entries.iter().zip(&out) {
+        for w in [u64::from(e & 0x3ffff), r[0], r[1], r[2], r[3]] {
+            hash = (hash ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+    assert_eq!(
+        api.table_hash(123, 32, &entries, &out, 0x3ffff),
+        hash ^ (hash >> 32)
+    );
+    let mut handles = [base; 32];
+    handles[0] = 0;
+    handles[1] = u64::MAX;
+    handles[7] = base + 4;
+    let stripe = |h: u64| {
+        let slot = h >> 5;
+        ((slot ^ (slot >> 12) ^ (slot >> 24)) & 4095) as usize
+    };
+    let other = (1..32)
+        .find(|i| stripe(base + 32 * i) != stripe(base))
+        .unwrap();
+    handles[31] = base + 32 * other;
+    let busy = &counters[stripe(handles[31])].0;
+    busy.store(1, Ordering::Release);
+    assert_eq!(
+        snapshot(Slots::Handles(&handles), &mut out),
+        (1 << 31) | (1 << 7)
+    );
+    assert_eq!(&out[..2], &[[0; 4]; 2]);
+    assert_eq!(out[30], table.0[0]);
+    busy.store(1 << 17, Ordering::Release);
+    let mut handles = handles;
+    handles[7] = base;
+    assert_eq!(snapshot(Slots::Handles(&handles), &mut out), 0);
+    assert_eq!(out[31], table.0[other as usize]);
+    let overflow = Slots::Table {
+        base: u64::MAX - 15,
+        entries: &[0, 1],
+        mask: 0xffff,
+    };
+    assert_eq!(snapshot(overflow, &mut out[30..]), 0);
+    assert_eq!(out[30..], [[0; 4]; 2]);
+    println!("PASS: ARM64EC live slots, retry mask, overflow, hashes");
+}
+
+fn check_memory(api: &larp_arm64ec::Kernels) {
+    use larp_arm64ec::CopySpan;
+    use std::mem::MaybeUninit;
+
+    // Exercise unaligned starts, vector boundaries, exact tails and adjacent
+    // writes. The sentinels in the gaps must survive unchanged.
+    let input: Vec<u8> = (0..=65536).map(|i| (i * 17 + i / 11) as u8).collect();
+    let mut expected = vec![0xa5u8; 131072];
+    let mut actual = vec![MaybeUninit::new(0xa5u8); expected.len()];
+    let mut spans = Vec::new();
+    let mut offset = 1;
+    for i in 1..=256 {
+        let n = i * 3 % 257;
+        let src = &input[i..i + n];
+        expected[offset..offset + n].copy_from_slice(src);
+        spans.push(CopySpan::new(offset, src));
+        offset += n + i % 5;
+    }
+    assert!(api.scatter(&mut actual, &spans));
+    for invalid in [2, usize::MAX, expected.len() - 1] {
+        let bad = [
+            CopySpan::new(0, &input[..8]),
+            CopySpan::new(invalid, &input[1..17]),
+        ];
+        assert!(!api.scatter(&mut actual, &bad));
+    }
+    // SAFETY: the full vector started initialized and the native path only
+    // writes bytes from the initialized input.
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(v, b)| unsafe { v.assume_init() } == b)
+    );
+
+    let mut out = [[0usize; 2]; 64];
+    for n in [0, 1, 2, 7, 15, 16, 17, 63, 64, 65, 127, 128, 4096, 65535] {
+        let base = &input[1..n + 1];
+        for stride in [1, 2, 3, 31, 64, 2003, 65537] {
+            let mut sample = base.to_vec();
+            assert_eq!(api.differences(base, &sample, &mut out), Some(0));
+            for i in (0..n).step_by(stride) {
+                sample[i] ^= 0x80;
+            }
+            if n > 0 {
+                sample[n - 1] ^= 3;
+            }
+            let mut expected = Vec::<[usize; 2]>::new();
+            for (i, (a, b)) in sample.iter().zip(base).enumerate() {
+                if a == b {
+                    continue;
+                }
+                if let Some([start, len]) = expected.last_mut()
+                    && *start + *len == i
+                {
+                    *len += 1;
+                } else {
+                    expected.push([i, 1]);
+                }
+            }
+            let count = api.differences(&input[1..], &sample, &mut out);
+            if expected.len() > out.len() {
+                assert!(count.is_none());
+            } else {
+                assert_eq!(&out[..count.unwrap()], expected.as_slice());
+            }
+        }
+    }
+    println!("PASS: ARM64EC scatter, rejected offsets, exact dirty runs, overflow fallback");
+}
+
 fn main() {
     let cases = [
         (Swizzle::SW_64KB_S, 4, 512, 256),
@@ -61,6 +206,10 @@ fn main() {
     decode(&mut original);
     larp_arm64ec::enable().expect("load ARM64EC DLL");
     let api = larp_arm64ec::kernels().unwrap();
+    check_memory(api);
+    if let Some(descriptors) = &api.descriptors {
+        check_descriptors(descriptors);
+    }
     for ((s, b, w, h), (tiled, linear)) in cases.into_iter().zip(expected) {
         let actual = copies(s, b, w, h);
         assert!(

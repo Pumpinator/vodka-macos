@@ -23,6 +23,9 @@ Setup looks for `arm64ec-w64-mingw32-clang` under `VODKA_LLVM_MINGW/bin`
 or on `PATH` before offering to install [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202).
 The check uses the same MetalSharp app and bundled GPTK as setup.
 
+The check also loads the experimental descriptor exports and verifies
+their output, retry mask and handling of invalid addresses. If you have
+an older DLL, rebuild it with `tools/macos/arm64ec/build.sh` first.
 The check exercises both implementations under the same Wine process,
 including padded rows, block compression, corrupt streams and descriptor
 runs. It uses a dedicated prefix under target and no game data.

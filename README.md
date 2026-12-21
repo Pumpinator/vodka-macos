@@ -65,6 +65,22 @@ next to **Start VODKA.command**. Setup can also use
 `target/macos/MetalSharp-Wine.app` or [a custom location](#crossarch-on-apple-silicon).
 The launcher leaves your app and game files in place.
 
+### Run the scripted Rush Hour benchmark
+
+With CrossArch set up, run **`./start-macos.sh --benchmark --rush-hour`**.
+Leave the controls untouched. VODKA selects Player A and uses a private
+copy of your save. The route starts on foot and includes city driving,
+combat and a highway escape. The game closes after the test.
+
+This experimental port of PengVIn's benchmark measures 150 seconds on
+Series X with hardware ray tracing. It defaults to native 1920×1080 with
+frame generation off. Add `--1440p` for native 2304×1440 (16:10) or
+`--framegen` for MetalFX 2×. You can combine both options. The report
+counts real and generated frames separately.
+
+Add `--name default` to reuse the frozen save from an existing recording.
+The recording itself stays unchanged.
+
 ### Replay a short benchmark
 
 Use a save that **already starts in a vehicle**. Run

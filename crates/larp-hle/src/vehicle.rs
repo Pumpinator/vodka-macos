@@ -22,7 +22,7 @@ use std::time::Instant;
 use larp_loader::callhook::{self, Regs};
 
 mod benchmark;
-pub(crate) use benchmark::{benchmark_spawn, benchmark_tick};
+pub(crate) use benchmark::{benchmark_driver_xy, benchmark_spawn, benchmark_tick};
 
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 

@@ -323,6 +323,7 @@ pub(crate) enum Site {
     Store(Store),
     /// The zeroing loop: its limit register's number and its length.
     ZeroLoop { limit: u8, len: usize },
+    Insertq { len: usize, dst: u8, src: u8, width: u8, index: u8 },
 }
 
 impl Site {
@@ -330,7 +331,7 @@ impl Site {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Store(store) => store.len,
-            Self::ZeroLoop { len, .. } => *len,
+            Self::ZeroLoop { len, .. } | Self::Insertq { len, .. } => *len,
         }
     }
 
@@ -339,6 +340,9 @@ impl Site {
         match self {
             Self::Store(store) => trampoline(store, site, at),
             Self::ZeroLoop { limit, len } => zero_loop(*limit, site, *len, at),
+            Self::Insertq { len, dst, src, width, index } => {
+                insertq_code(*dst, *src, *width, *index, site, *len, at)
+            }
         }
     }
 }
@@ -359,11 +363,13 @@ pub struct Wanted {
     pub stores: bool,
     /// The zeroing loops (`LARP_PATCH_ZERO_LOOPS`).
     pub zero_loops: bool,
+    /// Avoid repeated SSE4a exceptions on CrossArch.
+    pub insertq: bool,
 }
 
 impl Wanted {
     pub fn any(self) -> bool {
-        self.stores || self.zero_loops
+        self.stores || self.zero_loops || self.insertq
     }
 }
 
@@ -381,6 +387,19 @@ pub(crate) fn find_in(code: &[u8], rva: u32, functions: &[(u32, u32)], wanted: W
                 found.sites.push((site, Site::Store(store)));
             } else {
                 found.unconfirmed.push(site);
+            }
+        } else if wanted.insertq && code[at] == 0xf2 {
+            // Check the prefix cheaply before using the VEH decoder. Walk
+            // from a confirmed instruction boundary, including leaf gaps.
+            let opcode = at + 1 + usize::from((0x40..=0x4f).contains(&code[at + 1]));
+            if code[opcode..].starts_with(&[0x0f, 0x78])
+                && let Some((len, dst, src, width, index)) = crate::console_insn::immediate_insertq(&code[at..])
+                && let Some(site) = site(at)
+                && let Some(end) = site.checked_add(len as u32)
+                && insertq_in_one_function(functions, site, end)
+                && begins_instruction(code, rva, functions, at)
+            {
+                found.sites.push((site, Site::Insertq { len, dst, src, width, index }));
             }
         } else if wanted.zero_loops && code[at..].starts_with(&CLZERO) {
             // A loop the decoder does not confirm stays with the exception,
@@ -469,7 +488,42 @@ pub(crate) fn trampoline(s: &Store, site: u64, at: u64) -> Option<Vec<u8>> {
     tail(c, site, s.len, at)
 }
 
-/// Restores flags, rcx and rax, and jumps back past the store.
+// Padding can resemble an instruction that extends into the next function.
+// A leaf is allowed to occupy an entire gap, never to cross its end.
+fn insertq_in_one_function(functions: &[(u32, u32)], site: u32, end: u32) -> bool {
+    let i = functions.partition_point(|&(start, _)| start <= site);
+    (i == 0 || functions[i - 1].1 <= site || end <= functions[i - 1].1)
+        && functions.get(i).is_none_or(|&(start, _)| end <= start)
+}
+
+/// PengVIn's load-time INSERTQ idea, using VODKA's existing trampoline pool.
+/// On CrossArch this avoids thousands of Wine exceptions per second while
+/// driving. Read both inputs before writing the destination (src may equal
+/// dst). Legacy MOVQ zeros the high XMM half just like the VEH fallback and
+/// leaves the upper 128 bits of YMM intact.
+fn insertq_code(dst: u8, src: u8, width: u8, index: u8, site: u64, len: usize, at: u64) -> Option<Vec<u8>> {
+    let rex = |x: u8| 0x48 | ((x & 8) >> 1);
+    let reg = |x: u8| 0xc0 | ((x & 7) << 3);
+    let keep = crate::console_insn::insertq(u64::MAX, 0, width, index);
+    let mut c = vec![0x50, 0x51, 0x9c]; // push rax; push rcx; pushfq
+    c.extend([0x66, rex(dst), 0x0f, 0x7e, reg(dst)]); // movq rax, xmm_dst
+    c.extend([0x48, 0xb9]); // movabs rcx, keep
+    c.extend(keep.to_le_bytes());
+    c.extend([0x48, 0x21, 0xc8]); // and rax, rcx
+    c.extend([0x66, rex(src), 0x0f, 0x7e, reg(src) | 1]); // movq rcx, xmm_src
+    if width & 63 != 0 {
+        let unused = 64 - (width & 63);
+        c.extend([0x48, 0xc1, 0xe1, unused, 0x48, 0xc1, 0xe9, unused]); // zero-extend the low field
+    }
+    if index & 63 != 0 {
+        c.extend([0x48, 0xc1, 0xe1, index & 63]); // shl rcx, index
+    }
+    c.extend([0x48, 0x09, 0xc8]); // or rax, rcx
+    c.extend([0x66, rex(dst), 0x0f, 0x6e, reg(dst)]); // movq xmm_dst, rax
+    tail(c, site, len, at)
+}
+
+/// Restores flags, rcx and rax, and jumps past the replaced instruction.
 fn tail(mut c: Vec<u8>, site: u64, len: usize, at: u64) -> Option<Vec<u8>> {
     c.extend_from_slice(&[0x9d, 0x59, 0x58]); // popfq; pop rcx; pop rax
     let back = (site as i64) + len as i64;
@@ -542,7 +596,13 @@ pub fn wanted() -> Wanted {
     *WANTED.get_or_init(|| {
         let translated = apple_translation();
         let asked = |name: &str| choice(std::env::var(name).ok().as_deref(), translated);
-        Wanted { stores: asked("LARP_PATCH_MASKED"), zero_loops: asked("LARP_PATCH_ZERO_LOOPS") && asked("LARP_PATCH_CLZERO") }
+        Wanted {
+            stores: asked("LARP_PATCH_MASKED"),
+            zero_loops: asked("LARP_PATCH_ZERO_LOOPS") && asked("LARP_PATCH_CLZERO"),
+            // CrossArch traps on each immediate INSERTQ, thousands per second
+            // during driving. Patch only decoded, in-bounds sites at load.
+            insertq: translated && larp_core::host::on_crossarch(),
+        }
     })
 }
 
@@ -574,6 +634,7 @@ pub struct Patched {
     pub kinds: [usize; 5],
     /// Zeroing loops replaced by plain loops.
     pub zero_loops: usize,
+    pub insertq: usize,
 }
 
 impl std::fmt::Display for Patched {
@@ -585,6 +646,9 @@ impl std::fmt::Display for Patched {
              vcvtps2ph {ph}), {} zeroing loops made plain loops",
             self.replaced, self.zero_loops
         )?;
+        if self.insertq != 0 {
+            write!(f, ", {} immediate insertq sites", self.insertq)?;
+        }
         if self.out_of_reach != 0 {
             write!(f, ", {} left out of a jump's reach", self.out_of_reach)?;
         }
@@ -722,6 +786,7 @@ mod imp {
             }
             match what {
                 Site::ZeroLoop { .. } => patched.zero_loops += 1,
+                Site::Insertq { .. } => patched.insertq += 1,
                 Site::Store(store) => {
                     patched.replaced += 1;
                     patched.kinds[match store.kind {
@@ -751,7 +816,30 @@ mod imp {
 mod tests {
     use super::*;
 
-    pub(super) const BOTH: Wanted = Wanted { stores: true, zero_loops: true };
+    pub(super) const BOTH: Wanted = Wanted { stores: true, zero_loops: true, insertq: false };
+
+    #[test]
+    fn insertq_scan_checks_boundaries_in_functions_and_leaf_gaps() {
+        let code = [
+            0x48, 0xb8, 0xf2, 0x0f, 0x78, 0xc1, 8, 16, 0, 0, // movabs, immediate bytes are data
+            0xf2, 0x0f, 0x78, 0xc1, 8, 16, 0xc3, // function
+            0xf2, 0x45, 0x0f, 0x78, 0xc1, 9, 4, // leaf
+            0xf2, 0x0f, 0x79, 0xc1, // register form
+            0xf2, 0x0f, 0x78, 0xc1, 8, // truncated
+        ];
+        let mut found = Found::default();
+        find_in(&code, 0, &[(0, 17)], BOTH, &mut found);
+        assert!(found.sites.is_empty());
+        for functions in [[(3, 7)], [(0, 4)]] {
+            find_in(&code[10..17], 0, &functions, Wanted { insertq: true, ..BOTH }, &mut found);
+            assert!(found.sites.is_empty());
+        }
+        find_in(&code, 0, &[(0, 17)], Wanted { insertq: true, ..BOTH }, &mut found);
+        assert_eq!(found.sites, [
+            (10, Site::Insertq { len: 6, dst: 0, src: 1, width: 8, index: 16 }),
+            (17, Site::Insertq { len: 7, dst: 8, src: 9, width: 9, index: 4 }),
+        ]);
+    }
 
     /// A memory operand of a test store.
     #[derive(Debug, Clone, Copy)]
@@ -960,7 +1048,7 @@ mod tests {
         assert_eq!(stores, real, "the stores found with no function table");
         // Asked for nothing, nothing is found.
         let mut found = Found::default();
-        find_in(&code, 0x1000, &functions, Wanted { stores: false, zero_loops: false }, &mut found);
+        find_in(&code, 0x1000, &functions, Wanted { stores: false, zero_loops: false, insertq: false }, &mut found);
         assert_eq!(found, Found::default());
     }
 
@@ -1009,7 +1097,7 @@ mod tests {
         assert_eq!(found.sites, sites);
         assert!(found.unconfirmed.is_empty(), "a loop not taken is nothing to report");
         let mut found = Found::default();
-        find_in(&code, 0x1000, &functions, Wanted { stores: true, zero_loops: false }, &mut found);
+        find_in(&code, 0x1000, &functions, Wanted { stores: true, zero_loops: false, insertq: false }, &mut found);
         assert!(found.sites.is_empty(), "loops are left when only stores are asked for");
     }
 
@@ -1536,6 +1624,46 @@ mod run_tests {
     /// start, it zeroes the lines the title's loop zeroes and no other, and
     /// leaves RAX and the flags as `console_insn` says the loop leaves them;
     /// every other register is as it was.
+    #[test]
+    fn insertq_runs_like_the_exception_path_without_clobbering_registers() {
+        if !std::is_x86_feature_detected!("avx") {
+            eprintln!("skipped: AVX required for register harness");
+            return;
+        }
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let stand = Stand::new();
+        let mut rng = Rng(0x8259_bfed_8841_9103);
+        for (dst, src, width, index) in [
+            (0, 1, 8, 16), (15, 8, 0, 0), (9, 9, 24, 52), (2, 15, 63, 1), (10, 0, 0x88, 0x84),
+        ] {
+            let site = stand.entry();
+            let at = stand.code as usize + TRAMPOLINE_AT;
+            let made = insertq_code(dst, src, width, index, site as u64, 7, at as u64).unwrap();
+            let mut code = jump(site as u64, 7, at as u64).unwrap();
+            code.push(0xc3);
+            // SAFETY: the test owns both disjoint spans of executable memory.
+            unsafe {
+                std::ptr::copy_nonoverlapping(made.as_ptr(), at as *mut u8, made.len());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), site as *mut u8, code.len());
+            }
+            for _ in 0..16 {
+                let regs = Regs {
+                    gpr: std::array::from_fn(|_| rng.next()),
+                    ymm: std::array::from_fn(|_| std::array::from_fn(|_| rng.next() as u8)),
+                    flags: rng.next() & FLAGS,
+                };
+                let mut expected = regs.clone();
+                let low = |r: u8| u64::from_le_bytes(regs.ymm[r as usize][..8].try_into().unwrap());
+                let bits = crate::console_insn::insertq(low(dst), low(src), width, index);
+                expected.ymm[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
+                expected.ymm[dst as usize][8..16].fill(0);
+                // SAFETY: the jump calls our trampoline and returns with a balanced stack.
+                let actual = unsafe { call(site, &regs) };
+                assert_eq!(actual, expected, "dst={dst} src={src} width={width} index={index}");
+            }
+        }
+    }
+
     #[test]
     fn a_replaced_zeroing_loop_zeroes_what_the_loop_zeroed() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

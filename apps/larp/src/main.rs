@@ -302,6 +302,9 @@ fn main() -> Result<()> {
     if std::env::var_os("VODKA_ARM64EC").is_some_and(|v| v == "1") {
         anyhow::ensure!(larp_core::host::on_crossarch(), "ARM64EC kernels require CrossArch");
         larp_arm64ec::enable().map_err(|e| anyhow::anyhow!("loading vodka_arm64ec.dll: {e}"))?;
+        if larp_arm64ec::kernels().is_some_and(|k| k.descriptors.is_some()) {
+            tracing::info!("ARM64EC live descriptor snapshots and transient hashes enabled");
+        }
         tracing::info!("ARM64EC enabled for texture bands, zlib and descriptor batches");
     }
     // The baseline launcher inspects this marker before starting a v3 binary

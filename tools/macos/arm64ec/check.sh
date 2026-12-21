@@ -29,4 +29,5 @@ cargo build --locked --target "$target" -p larp-formats --example check_arm64ec
 cp target/macos/arm64ec/vodka_arm64ec.dll "$LARP_MACOS_HOME/"
 cp "target/$target/debug/examples/check_arm64ec.exe" "$LARP_MACOS_HOME/"
 "$WINE" reg.exe add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /t REG_SZ /d libcrossarchitecture.dll /f
+export LARP_MACOS_EC_RECORDS=1
 exec "$WINE" "$LARP_MACOS_HOME/check_arm64ec.exe"
