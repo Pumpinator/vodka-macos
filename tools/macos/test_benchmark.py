@@ -208,7 +208,7 @@ class Route(unittest.TestCase):
                   "LARP_MACOS_FOLIAGE": "1", "LARP_MACOS_EC_RECORDS": "1",
                   "LARP_BARRIER_PRUNE": "1", "VODKA_BATCH_READBACKS": "1",
                   "LARP_MESH_DECLARED_PRUNE": "1", "LARP_MACOS_MESH_PACK": "1", "LARP_MACOS_MESH_DEPTH": "1",
-                  "LARP_MACOS_SAT_MUL": "1", "LARP_MACOS_WAVE_PAIR": "1", "LARP_MACOS_MASK32": "1"}
+                  "LARP_MACOS_SAT_MUL": "1", "LARP_MACOS_LATE_SRV": "1", "LARP_MACOS_WAVE_PAIR": "1", "LARP_MACOS_MASK32": "1"}
         replay.update(LARP_SHADER_PROFILES="*=wideloads", LARP_MACOS_VIEW_SCAN="1")
         session.configure(replay, visuals=True, motion=True)
         self.assertEqual(session.experiments["LARP_SHADER_PROFILES"], "*=wideloads")
@@ -225,7 +225,7 @@ class Route(unittest.TestCase):
         self.assertEqual(session.experiments["LARP_MACOS_EC_RECORDS"], "1")
         self.assertEqual(session.experiments["VODKA_BATCH_READBACKS"], "1")
         for key in ("LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
-                    "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32"):
+                    "LARP_MACOS_SAT_MUL", "LARP_MACOS_LATE_SRV", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32"):
             self.assertEqual(session.experiments[key], "1")
         result = dict(start="2027-01-15T08:00:00Z", end="2027-01-15T08:00:06Z",
                       comparable=True, reasons=[])

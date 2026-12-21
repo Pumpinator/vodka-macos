@@ -281,7 +281,7 @@ class Comparison(unittest.TestCase):
                                 "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                                 "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                                 "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
-                                "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT")
+                                "LARP_MACOS_SAT_MUL", "LARP_MACOS_LATE_SRV", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT")
                 binary.write_bytes(binary.read_bytes() + b" VODKA_BATCH_READBACKS LARP_MACOS_FOLIAGE LARP_MACOS_EC_RECORDS "
                                    + " ".join(shader_flags).encode())
                 with patch.object(t, "KERNELS", dll), patch.object(t.host_pressure, "wait_for_cooldown"), \

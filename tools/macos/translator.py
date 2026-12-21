@@ -301,7 +301,7 @@ def main(argv=None):
                         "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                         "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_BARRIER_LOOKAHEAD",
                         "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
-                        "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
+                        "LARP_MACOS_SAT_MUL", "LARP_MACOS_LATE_SRV", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
                 if os.getenv(key) == "1" and image.find(key.encode()) < 0:
                     raise ValueError(f"Rebuild with ./start-macos.sh --setup-crossarch for {key}.")
     base = HOME/"translator-comparison"
@@ -419,7 +419,7 @@ def main(argv=None):
                         "LARP_NO_LIVE_QUADS", "LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS",
                         "VODKA_BATCH_READBACKS", "LARP_MESH_DECLARED_PRUNE",
                         "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH", "LARP_MACOS_SAT_MUL",
-                        "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
+                        "LARP_MACOS_LATE_SRV", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
                 if os.environ.get(key) == "1":
                     env[key] = "1"
             # Restrict runtime experiments to isolated benchmark saves.

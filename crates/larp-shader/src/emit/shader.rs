@@ -1073,6 +1073,13 @@ impl Shader {
             {
                 self.flags |= flags::NATIVE16;
             }
+            if (self.pixel || self.threads.is_some())
+                && self.mesh.is_none()
+                && super::host_metal()
+                && passes & super::bitcode::opt::DEAD != 0
+            {
+                self.m.schedule_metal_material_reads();
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),
