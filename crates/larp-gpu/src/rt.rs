@@ -110,6 +110,8 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
+mod reuse;
+
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
@@ -184,6 +186,7 @@ struct Copies {
     /// buffer mapped where its ranges lie ([`Range`]), or one made whole.
     _pool: ID3D12Resource,
     gpu: u64,
+    size: u64,
     /// Our pass that writes a bottom level's copy ([`TRIANGLES`]).
     triangles: Pass,
     /// Our pass that copies a range of the pool to another ([`COPY`]).
@@ -339,7 +342,7 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let gpu = unsafe { pool.GetGPUVirtualAddress() };
     WHOLE_POSITIONS.store(if sparse.is_none() { size } else { 0 }, Ordering::Relaxed);
     *ranges() = Some(Pool::new(size, sparse));
-    Some(Copies { _pool: pool, gpu, triangles, copy, instances })
+    Some(Copies { _pool: pool, gpu, size, triangles, copy, instances })
 }
 
 /// The first dwords of the counts buffer: the sites' counters, the instance misses, then the
@@ -5129,12 +5132,21 @@ mod indexed_table_tests {
 /// result is read-only after the UAV transition, through the list's own hold.
 /// Never carry this across calls: even an in-place refit can change the bytes
 /// behind the same address, and other lists may run in a different order.
+type Decode<const N: usize> = Option<(u64, [u32; N], u64)>;
+
 #[derive(Default)]
-struct LastDecode<const N: usize>(Option<(u64, [u32; N], u64)>);
+struct LastDecode<const N: usize> {
+    last: Decode<N>,
+    older: Option<[Decode<N>; 3]>,
+}
 
 impl<const N: usize> LastDecode<N> {
+    fn new(reuse: bool) -> Self {
+        Self { last: None, older: reuse.then_some([None; 3]) }
+    }
+
     fn output(&mut self, source: u64, constants: [u32; N], next: u64, dispatch: impl FnOnce()) -> u64 {
-        if let Some((old, params, output)) = self.0
+        if let Some((old, params, output)) = self.last
             && old == source
             && params == constants
         {
@@ -5142,8 +5154,23 @@ impl<const N: usize> LastDecode<N> {
             DECODES_REUSED.fetch_add(1, Ordering::Relaxed);
             return output;
         }
+        // Nonadjacent reuse is restricted to this pass and private outputs.
+        // Keep the original offsets even on hits so scratch sizing is unchanged.
+        if let Some(older) = &mut self.older {
+            for entry in older.iter_mut() {
+                if let Some((old, params, output)) = *entry
+                    && old == source && params == constants
+                {
+                    std::mem::swap(entry, &mut self.last);
+                    reuse::note_decode();
+                    return output;
+                }
+            }
+            older.rotate_right(1);
+            older[0] = self.last;
+        }
         dispatch();
-        self.0 = Some((source, constants, next));
+        self.last = Some((source, constants, next));
         next
     }
 }
@@ -5326,10 +5353,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.ResourceBarrier(&[uav_barrier()]);
             out.GetGPUVirtualAddress()
         };
-        // Preserve the original allocation and offsets even on a hit. No
-        // lookup table or separate sizing pass for unrelated geometries.
+        let reuse = reuse::decodes(&jobs, base, decoded);
         let mut at = 0u64;
-        let mut indices = LastDecode::default();
+        let mut indices = LastDecode::new(reuse);
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
             ready.decode.bind(l);
         }
@@ -5355,7 +5381,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if jobs.iter().any(|j| !j.positions.is_empty()) {
             ready.positions.bind(l);
         }
-        let mut positions = LastDecode::default();
+        let mut positions = LastDecode::new(reuse);
         for job in &mut jobs {
             for &(g, (source, bias), vertices, stride) in &job.positions {
                 let constants = [vertices, stride, bias as u32, 0];
@@ -5423,6 +5449,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
+    let mut repeated_dest = false;
     // An incompatible refit can revert to a full build, so count the original
     // flags for capacity but allocate only after resolving the effective flags.
     let max_slots = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
@@ -5461,6 +5488,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // A destination already in this batch is read again once the
             // builds before it are published.
             let previous = if dests.repeat(job.dest) {
+                repeated_dest = true;
                 publish_builds(&mut accepted, &mut published_into, &mut access);
                 current(job.dest)
             } else {
@@ -5778,6 +5806,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     l.used_pipeline_static("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
+        if repeated_dest && writes.len() > 1 {
+            reuse::copies(&ready.copies, &jobs, &mut writes);
+        }
         write_copies(&ready.copies, l, &jobs, &writes);
         passes = true;
     }
