@@ -65,6 +65,27 @@ next to **Start VODKA.command**. Setup can also use
 `target/macos/MetalSharp-Wine.app` or [a custom location](#crossarch-on-apple-silicon).
 The launcher leaves your app and game files in place.
 
+### Replay a short benchmark
+
+Use a save that **already starts in a vehicle**. Run
+`./start-macos.sh --benchmark --record drive` and drive when the game
+hands you control. The player picker shows the preset and confirms Player A.
+VODKA waits for the first 1080p frame and three seconds of camera control,
+records 36 seconds of gamepad input and closes the test. The original save
+stays untouched. Use the right stick for the camera during a recording.
+For an on-foot save use `--record run`. Keep NativeAim enabled.
+
+Run **`./start-macos.sh --benchmark`** to replay it with Series X at
+1920×1080 in and out, hardware RT, a 30 FPS cap and frame generation off.
+The test reuses a fresh copy of the same starting save. It reports native FPS,
+frame times, freezes and distance. Traffic and physics can change the path.
+If the route, time or weather differs, treat the result as a standalone run.
+
+Use `--name road` on both commands to keep a second route. The recording
+command also accepts `--seconds 60`. Saves, gamepad readings, positions and
+reports stay local under `~/.cache/vodka-macos/benchmarks/`. Keep that
+folder private. See [benchmark details](docs/macos.md#replaying-a-gameplay-benchmark).
+
 ### Using Rosetta or an older version of macOS
 
 On macOS versions earlier than 27, VODKA automatically uses the x64 Wine

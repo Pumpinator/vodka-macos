@@ -181,6 +181,32 @@ python3 tools/macos/audio_follow.py --probe
 LARP_MACOS_AUDIO_FOLLOW_DEFAULT=1 ./start-macos.sh --play
 ```
 
+#### Replaying a gameplay benchmark
+
+Use the [short benchmark](../README.md#replay-a-short-benchmark) with
+CrossArch and ARM64EC. A new route gets its own starting save and keeps
+that copy unchanged. Each launch copies the starting save again and reuses
+the Series X shader cache. The benchmark uses selective prewarm. Let one
+unscored run warm the cache after a shader change. Repeat the test with
+the same settings and comparable thermal pressure.
+
+Recording captures the final pad state, including keyboard controls mapped
+to the pad. Native mouse motion is disabled for this mode. Loading, the
+picker and the three-second settling period are outside the measurement.
+The first in-game frame must use MetalFX at 1:1. Controller events are
+timed in microseconds relative to the beginning of the route. Replay
+sends these readings inside the game. Use the window close button to stop
+a test early. An incomplete recording never replaces an existing route.
+
+The report in each run folder contains per-second native frame counts,
+p95, p99, longest interval, counts strictly over 250 and 1000 ms, and
+position, clock and weather samples twice a second. A missing frame log,
+an idle vehicle or an unexpected player state invalidates the score.
+`comparable` flags motion, distance, weather or clock drift against the
+recording. A short run cannot establish an hourly freeze rate.
+`LARP_CARD_TIMES=1 ./start-macos.sh --benchmark` collects a separate
+GPU profile for diagnosis. Leave that option off for FPS comparisons.
+
 #### Experiments for frame stalls and audio dropouts
 
 All options below default to off. Set one variable at a time in front of

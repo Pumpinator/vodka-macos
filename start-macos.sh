@@ -9,6 +9,8 @@ VODKA for Apple silicon
   ./start-macos.sh                         Set up and play using the default runtime
   ./start-macos.sh --play                  CrossArch + ARM64EC, 1080p, full prewarm
   ./start-macos.sh --play --series-x       Native 1080p, hardware RT, 30 FPS cap, no frame generation
+  ./start-macos.sh --benchmark --record drive    Record a 36-second drive from a save copy
+  ./start-macos.sh --benchmark             Replay your saved benchmark automatically
   ./start-macos.sh --play --selective      Start sooner with selective prewarming
   ./start-macos.sh --play --no-arm64ec     Use CrossArch without the native DLL
   ./start-macos.sh --setup-crossarch       Build CrossArch + ARM64EC without playing
@@ -28,12 +30,15 @@ CrossArch play options
   --play [--series-x] [--4k | --selective | --no-vsync] [--no-arm64ec]
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
   --play --check | --play --probe
+Benchmark options
+  --benchmark [--name NAME] [--record drive|run [--seconds 10-600]]
+  Uses Series X, native 1080p, hardware RT, no frame generation and a private save.
 For custom graphics and runtime comparisons see README.md.
 HELP
 }
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
-    --play) case "${2:-}" in -h|--help) usage; exit 0 ;; esac ;;
+    --play|--benchmark) case "${2:-}" in -h|--help) usage; exit 0 ;; esac ;;
 esac
 if [ "$(uname -s)" != Darwin ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
     echo "This launcher requires an Apple silicon Mac." >&2
@@ -61,6 +66,23 @@ if [ "$#" -eq 0 ] && [ -z "${LARP_MACOS_HOME:-}${LARP_DATA_DIR:-}${VODKA_GAME:-}
     elif [ "${version%%.*}" -ge 27 ]; then
         set -- --play
     fi
+fi
+check_running() {
+    if ps -axo comm= | grep -qiE '(^|[/\\])vodka\.exe$' ||
+       ps -axww -o args= | grep -qiE '(^|[/\\ ])vodka[.]exe[[:space:]]+(run|prepare-shaders)([[:space:]]|$)|^[^ ]*[Pp]ython[^ ]* .*tools/macos/translator[.]py .*--play'; then
+        echo "VODKA is already starting or open. No second launch." >&2
+        exit 1
+    fi
+}
+if [ "${1:-}" = --benchmark ]; then
+    shift
+    cd "$root"
+    if [ "${version%%.*}" -lt 27 ]; then
+        echo "The CrossArch benchmark requires macOS 27 or later." >&2
+        exit 1
+    fi
+    check_running
+    exec /usr/bin/python3 -B tools/macos/play.py crossarch --thread-qos --output 1080p --vsync --play --arm64ec --series-x --benchmark "$@"
 fi
 if [ "${1:-}" = --play ]; then
     shift
@@ -129,11 +151,7 @@ if [ "${1:-}" = --play ]; then
     fi
     set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode" ${native:+"$native"} ${series:+"$series"}
     if [ "$mode" = --play ]; then
-        if ps -axo comm= | grep -qiE '(^|[/\\])vodka\.exe$' ||
-           ps -axww -o args= | grep -qiE '(^|[/\\ ])vodka[.]exe[[:space:]]+(run|prepare-shaders)([[:space:]]|$)|^[^ ]*[Pp]ython[^ ]* .*tools/macos/translator[.]py .*--play'; then
-            echo "VODKA is already starting or open. No second launch." >&2
-            exit 1
-        fi
+        check_running
         if [ -n "$series" ]; then
             echo "Series X • CrossArch${native:+ + ARM64EC} • native 1080p • hardware RT • 30 FPS cap • no generated frames"
         else

@@ -1,0 +1,181 @@
+"""Score [start, end) from native Present intervals and in-world player samples.
+
+Use LARP_HITCH_MS=1 and LARP_MACOS_BENCHMARK=1. A reference is an earlier
+score() result, never a target FPS. A complete active run may be valid for
+a smoke test even when reference drift prevents a comparable measurement.
+"""
+from __future__ import annotations
+
+import math
+import re
+from bisect import bisect_left
+from typing import Iterable
+
+import rates
+
+
+HITCH = "hitch: frame interval exceeded threshold"
+POSE = "benchmark pose "
+FIELD = re.compile(r'\b(\w+)="?([^"\s]+)')
+OPEN_TAIL = 1 / 30 + .000002  # one capped frame plus timestamp rounding
+
+
+def _pose(fields, t, missing):
+    sample = dict(t=round(t, 6), **{k: float(fields[k]) for k in "xyz"})
+    if any(not math.isfinite(sample[k]) for k in "xyz"):
+        raise ValueError
+    h, m = int(fields["hour"]), int(fields["minute"])
+    if not (0 <= h < 24 and 0 <= m < 60):
+        raise ValueError
+    sample.update(hour=h, minute=m)
+    if all(fields[k] == "unknown" for k in ("weather", "next", "blend")):
+        missing.add("Unknown weather, incomplete route evidence")
+        return dict(sample, weather=None, next=None, blend=None)
+    prev, nxt, blend = int(fields["weather"]), int(fields["next"]), float(fields["blend"])
+    if not (0 <= prev < 512 and -1 <= nxt < 512 and 0 <= blend <= 1):
+        raise ValueError
+    return dict(sample, weather=prev, next=nxt, blend=blend)
+
+
+def _xyz(p):
+    return (p["x"], p["y"], p["z"])
+
+
+def _compare(result, ref, reasons):
+    if not ref["valid"] or ref["route"] != result["route"] or abs(ref["seconds"] - result["seconds"]) > .1:
+        reasons.add("Reference must be valid and use the same route and duration")
+        return
+    drive = result["route"] == "drive"
+    # Some lane variation and traffic are expected. Distance alone also
+    # accepts turning down the wrong street at exactly the right speed.
+    if abs(result["distance_m"] - ref["distance_m"]) > max(6 if drive else 2, .12 * ref["distance_m"]):
+        reasons.add("Distance differs from reference")
+    times = [p["t"] for p in ref["samples"]]
+    offsets = []
+    for sample in result["samples"]:
+        t = sample["t"]
+        if not times[0] <= t <= times[-1]:
+            continue
+        i = max(1, bisect_left(times, t))
+        a, b = ref["samples"][i-1:i+1]
+        fraction = (t - a["t"]) / (b["t"] - a["t"])
+        # Interpolate the reference at the actual poll time. Half a second
+        # of sampling phase alone can otherwise look like a lane change.
+        position = [a[k] + fraction * (b[k] - a[k]) for k in "xyz"]
+        offsets.append(math.dist(position, _xyz(sample)))
+        nearest = a if fraction < .5 else b
+        minutes = (sample["hour"] - nearest["hour"]) * 60 + sample["minute"] - nearest["minute"]
+        if abs((minutes + 720) % 1440 - 720) > 2:
+            reasons.add("Game clock differs from reference")
+        if (sample["weather"] != nearest["weather"] or sample["next"] != nearest["next"]
+                or abs(sample["blend"] - nearest["blend"]) > .1):
+            reasons.add("Weather differs from reference")
+    if not offsets:
+        reasons.add("No overlapping reference samples")
+        return
+    if offsets[0] > (6 if drive else 3):
+        reasons.add("Start position differs from reference")
+    tolerance = 15 if drive else 5
+    if max(offsets) > 2 * tolerance or sum(x > tolerance for x in offsets) > .1 * len(offsets):
+        reasons.add("Motion diverges from reference")
+
+
+def score(lines: Iterable[str], start: float, end: float, route: str, reference: dict | None = None) -> dict:
+    seconds = end - start
+    if route not in ("drive", "run") or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Expected a drive or run route and a finite positive duration")
+    drive = route == "drive"
+    frames, poses = [], []
+    closing = None
+    missing, reasons = set(), set()
+    try:
+        for line in rates.checked_lines(lines):
+            if HITCH not in line and POSE not in line:
+                continue
+            try:
+                stamp = rates.timestamp(line.split()[0])
+                if stamp.tzinfo is None:
+                    raise ValueError
+                t = stamp.timestamp() - start
+                if t < 0:
+                    continue
+                if t >= seconds:
+                    # Only look beyond the route to verify a long final gap.
+                    if not frames or seconds - frames[-1][0] <= OPEN_TAIL:
+                        break
+                    if HITCH not in line:
+                        continue
+                fields = dict(FIELD.findall(line))
+                if HITCH in line:
+                    ms = float(fields["dt_ms"])
+                    if not math.isfinite(ms) or ms < 1:
+                        raise ValueError
+                    if t >= seconds:
+                        closing = (t, ms)
+                        break
+                    frames.append((t, ms))
+                else:
+                    if fields["world"] != "true" or fields["seated"] != ("true" if drive else "false"):
+                        reasons.add("Expected active gameplay " + ("in a vehicle" if drive else "on foot"))
+                    poses.append(_pose(fields, t, missing))
+            except (ValueError, KeyError, OverflowError):
+                missing.add("Malformed or unavailable frame or pose data")
+    except rates.GPUFailure as exc:
+        missing.add(str(exc))
+
+    # dt_ms is rounded to 0.1 ms and describes the interval ENDING at
+    # this record. Verify time coverage, not a minimum frame rate, so a
+    # logged one-second freeze isn't mistaken for a dropped log window.
+    tail = seconds - frames[-1][0] if frames else seconds
+    if (not frames or frames[0][0] - frames[0][1] / 1000 > .025
+            or (tail > OPEN_TAIL and
+                (closing is None or abs(closing[0] - frames[-1][0] - closing[1] / 1000) > .025))
+            or any(t <= prev or abs(t - prev - ms / 1000) > .025
+                   for (prev, _), (t, ms) in zip(frames, frames[1:]))):
+        missing.add("Incomplete frame intervals, capture every frame with LARP_HITCH_MS=1")
+    if (len(poses) < max(2, 1.5 * seconds) or poses[0]["t"] > .8 or seconds - poses[-1]["t"] > .8
+            or any(not .4 <= b["t"] - a["t"] <= 1.25 for a, b in zip(poses, poses[1:]))):
+        missing.add("Incomplete 2 Hz pose capture")
+    distance = moving = 0.0
+    for a, b in zip(poses, poses[1:]):
+        elapsed = b["t"] - a["t"]
+        step = math.dist(_xyz(a), _xyz(b))
+        if step > (100 if drive else 15) * elapsed:
+            reasons.add("Implausible motion or teleport")
+        distance += step
+        if step > elapsed:
+            moving += elapsed
+    if distance < (3 if drive else 1.5) * seconds or moving < .5 * seconds:
+        reasons.add("Insufficient sustained motion")
+
+    # Count Presents in [start, end) for throughput. For latency count
+    # just the part of each interval inside the window. A Present exactly
+    # at start earns a frame but its preceding wait is outside the route.
+    intervals = [ms for _, ms in frames]
+    if frames:
+        intervals[0] = min(intervals[0], round(frames[0][0] * 1000, 3))
+        if not intervals[0]:
+            intervals.pop(0)
+    if closing:
+        intervals.append(round(tail * 1000, 3))
+    intervals.sort()
+    count = len(intervals)
+    per_second = [0] * math.ceil(seconds)
+    for t, _ in frames:
+        per_second[int(t)] += 1
+    result = dict(route=route, seconds=round(seconds, 6), frames=len(frames), samples=poses,
+                  distance_m=round(distance, 3), complete=not missing, fps_by_second=per_second,
+                  fps=round(len(frames) / seconds, 3),
+                  p95_ms=intervals[math.ceil(.95 * count) - 1] if count else 0.0,
+                  p99_ms=intervals[math.ceil(.99 * count) - 1] if count else 0.0,
+                  worst_ms=intervals[-1] if count else 0.0,
+                  over_250_ms=sum(x > 250 for x in intervals),
+                  over_1000_ms=sum(x > 1000 for x in intervals))
+    reasons.update(missing)
+    valid = not reasons
+    if reference is not None and valid:
+        try:
+            _compare(result, reference, reasons)
+        except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+            reasons.add("Malformed reference")
+    return dict(result, reasons=sorted(reasons), valid=valid, comparable=not reasons)

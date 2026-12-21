@@ -1068,7 +1068,8 @@ fn unpack_sizes(bits: u64) -> [u32; 4] {
     [48, 32, 16, 0].map(|shift| ((bits >> shift) & 0xffff) as u32)
 }
 
-pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
+/// Most recent real upscaler dispatch, in render and output pixels.
+pub fn dispatch_sizes() -> Option<[u32; 4]> {
     let bits = SIZES.load(Relaxed);
     (bits != 0).then(|| unpack_sizes(bits))
 }

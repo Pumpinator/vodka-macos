@@ -162,6 +162,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LOG",
     "LARP_LOG_FILE",
     "LARP_CARD_TIMES",
+    "LARP_MACOS_BENCHMARK",
+    "LARP_MACOS_RECORD_PAD",
+    "LARP_MACOS_ROUTE",
+    "LARP_MACOS_ROUTE_SECONDS",
+    "LARP_MACOS_ROUTE_FILE",
+    "LARP_SHARPEN_RCAS_TILE",
+    "LARP_MACOS_RT_REUSE",
+    "LARP_MACOS_RT_COPIES",
     // Private recording paths, sample position and pacing have no effect
     // on translated title shaders or the pipeline descriptions they use.
     "LARP_CAPTURE",

@@ -96,6 +96,15 @@ class Start(unittest.TestCase):
         self.assertEqual(calls[0], ["setup.py", "--setup-crossarch", "--if-needed", "--arm64ec"])
         self.assertEqual(calls[1][:2], ["translator.py", "crossarch"])
 
+    def test_benchmark_is_isolated_from_play_and_uses_series_x(self):
+        route = ["translator.py", "crossarch", "--thread-qos", "--output", "1080p",
+                 "--vsync", "--play", "--arm64ec", "--series-x", "--benchmark"]
+        self.assertEqual(self.options("--benchmark"), route)
+        opts = ["--name", "road", "--record", "drive", "--seconds", "36"]
+        self.assertEqual(self.options("--benchmark", *opts), route + opts)
+        self.assertEqual(self.invoke("--benchmark", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
+        self.assertEqual(self.invoke("--benchmark", FAKE_VERSION="26.5").returncode, 1)
+
     def test_native_series_x_is_explicit(self):
         self.assertEqual(self.options("--play", "--series-x"), [
             "translator.py", "crossarch", "--thread-qos", "--output", "1080p", "--vsync",

@@ -206,7 +206,16 @@ def main(argv=None):
     mode.add_argument("--run", metavar="PAIR", help="launch one side of a named comparison")
     mode.add_argument("--play", action="store_true",
                       help="play with your regular save, sound and controller in a private Wine prefix")
+    parser.add_argument("--benchmark", action="store_true", help="Replay a saved Series X route")
+    parser.add_argument("--record", choices=("drive", "run"))
+    parser.add_argument("--seconds", type=int)
+    parser.add_argument("--name", help="Local benchmark name")
     args = parser.parse_args(argv)
+    if args.benchmark:
+        if not (args.play and args.series_x and args.arm64ec and args.vsync and args.thread_qos):
+            parser.error("Use ./start-macos.sh --benchmark to launch the Series X preset")
+    elif args.record or args.name is not None or args.seconds is not None:
+        parser.error("--record, --name and --seconds require --benchmark")
     if args.arm64ec:
         if args.translator != CROSS or not (args.play or args.run):
             parser.error("--arm64ec requires crossarch and --play or --run")
@@ -241,6 +250,12 @@ def main(argv=None):
         print("Files checked. Use --probe to verify the loaded translator without opening the game.")
         return
 
+    session = None
+    if args.benchmark:
+        import benchmark
+        with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            if image.find(b"LARP_MACOS_ROUTE_FILE") < 0:
+                raise ValueError("Update this build with ./start-macos.sh --setup-crossarch first.")
     base = HOME/"translator-comparison"
     base.mkdir(parents=True, exist_ok=True)
     # Use the same scheduling request on both sides of a comparison. Never
@@ -328,22 +343,27 @@ def main(argv=None):
                 "LARP_MACOS_DIRECT_RECORDS", "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
                 "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY", "LARP_MACOS_SHARE_STATES",
                 "LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_NATIVE_PREWARM",
-                "LARP_MACOS_FSR4_INLINE",
+                "LARP_MACOS_FSR4_INLINE", "LARP_SHARPEN_RCAS_TILE", "LARP_CARD_TIMES",
+                "LARP_MACOS_RT_REUSE", "LARP_MACOS_RT_COPIES",
                 "LARP_THIN_PRIORITY", "LARP_THIN_TRACE_MS", "LARP_THIN_COMMAND_MS",
                 "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD", "LARP_METALFX_FG_GUARD",
             ):
                 env[key] = value
-        # Only explicit play uses normal progress. Wine and caches stay private.
-        data = HOME/"data"
-        data.mkdir(exist_ok=True)
+        if args.benchmark:
+            session = benchmark.Session(HOME, args.name or "default", args.record, args.seconds)
+            data = session.data
+            session.configure(env)
+        else:
+            data = HOME/"data"
+            data.mkdir(exist_ok=True)
+            print(f"Using your regular save folder {data}", flush=True)
         env["LARP_DATA_DIR"] = "Z:" + str(data).replace("/", "\\")
         if history:
             env["LARP_MACOS_DRAW_HISTORY"] = "Z:" + str(history).replace("/", "\\")
             print(f"Using read-only pipeline history from {history}", flush=True)
         env.pop("LARP_MACOS_MUTE")
         env.pop("VODKA_SWITCH_PAD")
-        print(f"Using your regular save folder {data}", flush=True)
-        log = home/f"play-{time.time_ns()}.log"
+        log = session.run/"game.log" if session else home/f"play-{time.time_ns()}.log"
         if args.prewarm:
             print("Prewarming shaders and pipelines before launch. This can take a long time.", flush=True)
             # The prewarm subcommand includes this prefix's captured shader containers.
@@ -359,11 +379,13 @@ def main(argv=None):
         shutil.copytree(pair/"seed", home/"data")
         log = home/"game.log"
     print(f"Starting {variant}. If the game stops, check this log: {log}", flush=True)
-    monitor = args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1"
+    monitor = args.benchmark or (args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1")
     with log.open("xb") as stream, host_pressure.monitor(log, monitor):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-x" if args.series_x else "series-s", str(game),
                         "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
                        stderr=subprocess.STDOUT, check=True)
+    if session:
+        session.finish(log, manifest["binary"])
 
 
 if __name__ == "__main__":

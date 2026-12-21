@@ -1,0 +1,64 @@
+"""Local save and controller round trips. No real game or profile required."""
+from pathlib import Path
+import tempfile
+import unittest
+
+import benchmark as b
+from test_benchmark_score import log
+
+
+def take():
+    yield "build          Series X 1.0.2.1"
+    yield "console        Xbox Series X"
+    yield "settings frame_generation=off"
+    yield "host ray tracing: on"
+    yield "2027-01-15T07:59:50Z INFO MetalFX: first frame evaluated input=1920x1080 output=1920x1080"
+    yield "2027-01-15T08:00:00Z INFO benchmark begin 999"
+    yield "2027-01-15T08:00:00Z INFO macOS frame rates generated=0 dxr_builds_recorded=1"
+    yield "2027-01-15T08:00:00Z INFO benchmark pad 999 0 0 1 0 0 0 0"
+    yield from log()
+    yield "2027-01-15T08:00:06Z INFO benchmark recorded 1"
+    yield "2027-01-15T08:00:06Z INFO benchmark end complete"
+
+
+class Route(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.save = self.home / "data" / "progress"
+        self.save.parent.mkdir()
+        self.save.write_text("story")
+
+    def record(self):
+        return b.Session(self.home, "van", "drive", 36)
+
+    def test_require_active_console_real_frames_and_gameplay(self):
+        result, start = b.inspect(take(), "drive", 6, None)
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual(b.extract(take(), start, 6), "0 0 0 1 0 0 0 0\n")
+        for before, after in [("Xbox Series X", "Xbox Series S"), ("generated=0", "generated=2"),
+                              ("input=1920", "input=1280"), ("recorded=1", "recorded=0")]:
+            result, _ = b.inspect([l.replace(before, after) for l in take()], "drive", 6, None)
+            self.assertFalse(result["valid"])
+
+    def test_dropped_inputs_or_interrupted_game(self):
+        for before, after in [("pad 999", "pad 1000"), ("recorded 1", "recorded 2"),
+                              (" 0 0 1 0", " 0 0 nan 0"), ("settings", "[logging: dropped 1 events]")]:
+            with self.assertRaises(ValueError):
+                b.extract([l.replace(before, after) for l in take()], 999, 6)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            b.inspect(list(take())[:-1], "drive", 6, None)
+
+    def test_save_isolation_and_retry(self):
+        first = self.record()
+        (first.data / "progress").write_text("autosave")
+        self.assertEqual(self.save.read_text(), "story")
+        self.assertEqual((first.seed / "progress").read_text(), "story")
+        session = self.record()
+        self.assertNotEqual(first.run, session.run)
+        with self.assertRaises(ValueError):
+            b.Session(self.home, "../data", "drive", 36)
+        (self.save.parent/"link").symlink_to(self.save)
+        with self.assertRaisesRegex(ValueError, "links"):
+            self.record()
