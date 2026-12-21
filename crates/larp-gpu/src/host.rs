@@ -10553,8 +10553,8 @@ impl Host {
         // Each texture moves once to the copy state and once out of it.
         // A texture with no host copy has no work to record.
         let mut seen = FastSet::default();
-        // Only creation can run ahead. Heap views can name these textures
-        // without a per-flight record, so retain the full graphics_send wait.
+        // Creation can run ahead. A texture made by a worker may also
+        // have been handed to a view, even before its first upload.
         crate::mips::prepare_upload_burst(&drained.uploads, &mut seen);
         let textures: Vec<_> = drained.uploads.iter()
             .map(|u| &*u.hosted)
@@ -10562,9 +10562,9 @@ impl Host {
             .filter_map(|h| Some((h, h.texture(crate::texevents::Maker::Drain)?)))
             .collect();
         if !textures.is_empty() {
-            // These textures may be named by views in heaps, which are
-            // not tracked per flight.
-            self.graphics_send(crate::queues::SEND_EVENT_TEXTURES, |_| false);
+            self.order_texture_upload(crate::queues::SEND_EVENT_TEXTURES, || {
+                textures.iter().all(|(h, _)| h.private_first_upload())
+            });
             let read = crate::texevents::shader_read();
             let Some((lease, list)) = self.small_list() else {
                 fail(format_args!("no host list for the texture events' uploads"));
@@ -10666,7 +10666,7 @@ impl Host {
         }
         let _zone = larp_tracy::zone!("mips: the handles' copies");
         let streaming = crate::perf_flags::macos_streaming();
-        if streaming && resident_mip_shows(&ops) {
+        if larp_core::host::on_macos() && resident_mip_shows(&ops) {
             // No GPU reads, writes or transitions. Avoid putting an empty
             // list and a wait for unrelated compute work on the highway
             // streaming path. Keep the outgoing fence and descriptor holds.
@@ -10723,7 +10723,7 @@ impl Host {
             }
         }
         let ahead = coalesce.is_none();
-        self.graphics_send(crate::queues::SEND_MIP_HANDLES, |_| false);
+        self.order_texture_upload(crate::queues::SEND_MIP_HANDLES, || crate::mips::private_upload_batch(&ops));
         let Some((lease, list)) = self.small_list() else {
             fail(format_args!("no host list for the mip handles' copies"));
         };
@@ -12580,6 +12580,29 @@ impl Host {
             return None;
         }
         Some(f(&flights, waited))
+    }
+
+    /// A fresh upload on Metal can overlap unrelated compute. Previously
+    /// even the first upload stopped graphics behind every compute flight
+    /// while driving into a streaming area. The upload still goes before
+    /// later compute lists via sends_signal. Descriptor holds and the
+    /// retirement of staging buffers are unchanged.
+    fn order_texture_upload(&self, kind: usize, private: impl FnOnce() -> bool) {
+        if larp_core::host::on_macos() && private() {
+            self.sends_made.store(true, Ordering::Relaxed);
+            if crate::cardzones::times()
+                && self.flights(crate::queues::COMPUTE, 0, |flights, waited| {
+                    flights.iter().any(|(fence, _)| *fence > waited)
+                }) == Some(true)
+            {
+                crate::cardzones::upload_overlap();
+            }
+        } else {
+            // Even one earlier view, transition or retained-level copy
+            // needs the original whole-flight fence. A heap lookup can
+            // read a texture without a per-flight Touch entry.
+            self.graphics_send(kind, |_| false);
+        }
     }
 
     /// Before a potentially aliasing send to the graphics queue (readbacks,
