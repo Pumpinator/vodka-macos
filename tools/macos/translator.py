@@ -23,6 +23,10 @@ PROFILE = "release" if os.getenv("VODKA_CROSSARCH_RELEASE") == "1" else "macdev"
 BINARY = ROOT / "target/x86_64-pc-windows-gnullvm" / PROFILE / "vodka.exe"
 CROSS = "crossarch"
 KERNELS = ROOT / "target/macos/arm64ec/vodka_arm64ec.dll"
+# Install a known host independently of Cargo's output. A private renderer
+# experiment built under target/ must never replace a player's launch binary.
+EC_HOST = KERNELS.with_name("vodka.exe")
+EC_MARKER = b"ARM64EC host executable, x64 guest hooks"
 DLL = "libcrossarchitecture.dll"
 SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
                 LARP_RT="hardware", LARP_RT_MISS="faulting", LARP_FRAME_RATE="30",
@@ -35,13 +39,19 @@ SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
                 VODKA_PROFILE=PROFILE, MTL_HUD_ENABLED="0")
 
 
-def binary_ready(native=False, history=False):
+def binary_ready(native=False, history=False, *, paired=False, binary=None):
+    # Both PE files advertise AMD64 for Windows compatibility. Only the
+    # ARM64EC executable contains the target-gated host banner in main.rs.
+    ec_host = native and not paired
+    if binary is None:
+        binary = EC_HOST if ec_host else BINARY
     # Old builds trust VirtualApple alone and can mislabel CrossArch. Check
     # for the requested controls before reusing an existing build.
-    if not BINARY.is_file() or not os.access(BINARY, os.X_OK) or not BINARY.stat().st_size:
+    if not binary.is_file() or not os.access(binary, os.X_OK) or not binary.stat().st_size:
         return False
-    with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+    with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         return (image.find(b"VODKA_COMPARE_TRANSLATOR") >= 0
+                and ((image.find(EC_MARKER) >= 0) == ec_host)
                 and (not native or image.find(b"VODKA_ARM64EC") >= 0)
                 and (not history or image.find(b"LARP_MACOS_DRAW_HISTORY") >= 0))
 
@@ -202,7 +212,7 @@ def main(argv=None):
     parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
     parser.add_argument("--arm64ec", action="store_true",
-                        help="enable the native DLL for this explicit CrossArch comparison")
+                        help="use the native host and DLL for play, or compare the DLL on the shared x64 host with --run")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -236,6 +246,9 @@ def main(argv=None):
             parser.error("--arm64ec requires crossarch and --play or --run")
         if not KERNELS.is_file():
             raise ValueError("Build the ARM64EC DLL with ./start-macos.sh --setup-crossarch first.")
+    # Explicit paired comparisons deliberately share one executable.
+    native_host = args.arm64ec and args.play
+    binary = EC_HOST if native_host else BINARY
     variant = "crossarch-ec" if args.arm64ec else args.translator
     if args.series_x:
         if not (args.play or args.run) or args.output != "1080p":
@@ -267,6 +280,15 @@ def main(argv=None):
         print("Files checked. Use --probe to verify the loaded translator without opening the game.")
         return
 
+    if launch:
+        build = "--setup-crossarch" if args.translator == CROSS else "--setup"
+        if args.translator == CROSS and not native_host:
+            build += " --no-arm64ec"
+        if not binary.is_file() or not saved.get("game"):
+            raise ValueError(f"Run ./start-macos.sh {build} first to prepare the requested host.")
+        if not binary_ready(args.arm64ec, history, paired=bool(args.run), binary=binary):
+            raise ValueError(f"Rebuild with ./start-macos.sh {build} for the requested launch options.")
+
     session = None
     if args.benchmark:
         import benchmark
@@ -289,7 +311,7 @@ def main(argv=None):
             raise ValueError("LARP_MACOS_RT_VERTEX_COPY requires LARP_MACOS_RT_SPECIALIZE=1")
         if os.getenv("LARP_MACOS_FOLIAGE_V2") == "1" and os.getenv("LARP_MACOS_FOLIAGE") != "1":
             raise ValueError("LARP_MACOS_FOLIAGE_V2 requires LARP_MACOS_FOLIAGE=1")
-        with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if image.find(b"Rush Hour" if args.rush_hour else b"LARP_MACOS_ROUTE_FILE") < 0:
                 raise ValueError("Update this build with ./start-macos.sh --setup-crossarch first.")
             if any(image.find(key.encode()) < 0 for key in sampling):
@@ -326,15 +348,12 @@ def main(argv=None):
     if args.vsync and not args.no_vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
-        build = "--setup-crossarch" if args.translator == CROSS else "--setup"
-        if not BINARY.is_file() or not saved.get("game"):
-            raise ValueError(f"Run ./start-macos.sh {build} first to build the shared {PROFILE} binary.")
-        if not binary_ready(args.arm64ec, history):
-            flag = " --no-arm64ec" if args.translator == CROSS and not args.arm64ec else ""
-            raise ValueError(f"Rebuild with ./start-macos.sh {build}{flag} for the requested launch options.")
+        if native_host:
+            overrides["VODKA_PROFILE"] = "release"
+            print("VODKA host: ARM64EC release • x64 game via CrossArch", flush=True)
         game = setup.resolve_game(saved["game"], interactive=False)
         fxc = setup.compiler(True)
-        manifest = dict(binary=setup.digest(BINARY), game=str(game), game_hash=setup.GAME_HASH,
+        manifest = dict(binary=setup.digest(binary), game=str(game), game_hash=setup.GAME_HASH,
                         version=version, shared=setup.digest(lib/"external/libd3dshared.dylib"),
                         d3dmetal=setup.digest(lib/"external/D3DMetal.framework/Versions/A/D3DMetal"),
                         fxc=setup.digest(fxc), settings={**SETTINGS, **overrides})
@@ -364,7 +383,7 @@ def main(argv=None):
     private_bin.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=private_bin) as temp:
         staged = Path(temp)/"vodka.exe"
-        shutil.copy2(BINARY, staged)
+        shutil.copy2(binary, staged)
         if setup.digest(staged) != manifest["binary"]:
             raise ValueError("Shared build changed during the probe. Retry with the finished build.")
         if args.arm64ec:

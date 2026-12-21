@@ -1,6 +1,6 @@
 #!/bin/bash
-# Experimental native Windows host. Only the title and guest hooks stay x64.
-# Deliberately leave the normal VODKA launcher and installed DLL alone.
+# Build the Windows host for ARM64EC. Setup stages the release separately.
+# Only the title and guest hooks stay x64.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 : "${VODKA_LLVM_MINGW:?Set VODKA_LLVM_MINGW to the LLVM-MinGW installation}"
@@ -17,7 +17,10 @@ export CC_arm64ec_pc_windows_msvc="$bin/arm64ec-w64-mingw32-clang"
 export CXX_arm64ec_pc_windows_msvc="$bin/arm64ec-w64-mingw32-clang++"
 export AR_arm64ec_pc_windows_msvc="$bin/llvm-lib"
 export ARFLAGS_arm64ec_pc_windows_msvc="-machine:arm64ec"
-export CFLAGS_arm64ec_pc_windows_msvc="-include $PWD/tools/macos/arm64ec/arch.h"
+# cc-rs otherwise splits the forced include at spaces in the checkout path.
+export CC_SHELL_ESCAPED_FLAGS=1
+printf -v CFLAGS_arm64ec_pc_windows_msvc '%s %q' -include "$PWD/tools/macos/arm64ec/arch.h"
+export CFLAGS_arm64ec_pc_windows_msvc
 export CARGO_TARGET_ARM64EC_PC_WINDOWS_MSVC_LINKER="$bin/lld-link"
 args=()
 for path in "$sdk/crt/lib/arm64ec" "$sdk/sdk/lib/um/arm64" "$sdk/sdk/lib/ucrt/arm64"; do

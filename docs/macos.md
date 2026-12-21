@@ -1,7 +1,7 @@
 # VODKA on Apple silicon
 
-This fork cross-compiles the Windows x64 CLI and runs it with Wine and
-D3DMetal. On macOS 27 or later, the default launcher selects
+This fork builds VODKA for Windows ARM64EC and runs the x64 game through
+Wine and D3DMetal. On macOS 27 or later, the default launcher selects
 [CrossArch](../README.md#crossarch-on-apple-silicon) with ARM64EC and offers to install ARM64
 MetalSharp Wine with bundled GPTK. Earlier macOS versions use Rosetta 2.
 See the [runtime measurements](../README.md#gameplay-results-on-one-m5-pro)
@@ -29,7 +29,7 @@ zero generated frames and zero DXR builds. Exclude it from gameplay results.
 
 Start with [the macOS launcher](../README.md#quick-start). Use
 `./start-macos.sh --setup-crossarch "/path/to/game"` to select the game
-and build without playing. Append `--no-arm64ec` to skip the native DLL.
+and build without playing. Append `--no-arm64ec` to build the x64 host without the DLL.
 `./start-macos.sh --play --check` checks runtime files without installing
 anything. For x64 Wine use `--setup` to build and `--check` to validate paths.
 The launcher accepts a folder or a renamed executable for the known
@@ -86,7 +86,7 @@ Set these options before launch. Omit them to use the usual settings.
 For example, from a configured main checkout or ZIP, run
 `LARP_ANISOTROPY=16 LARP_PHOTO_DIR="$HOME/Pictures/Game" ./start-macos.sh --play`.
 In a built development branch, use
-`./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --prewarm`
+`./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --arm64ec --prewarm`
 with the same environment variables.
 
 | Option | Effect |
@@ -123,7 +123,7 @@ For 16:10, run `./start-macos.sh --play --series-x --1440p`. This requests
 size to request MetalFX 2×. A generated frame does not advance the game.
 60 displayed FPS requires 30 real FPS and successful interpolation.
 
-On a development branch with the game and ARM64EC DLL already built, use
+On a development branch with the ARM64EC host and DLL already installed, use
 
 ```sh
 ./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --arm64ec --series-x --prewarm

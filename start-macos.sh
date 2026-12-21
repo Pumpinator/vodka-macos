@@ -7,15 +7,15 @@ usage() {
     cat <<'HELP'
 VODKA for Apple silicon
   ./start-macos.sh                         Set up and play using the default runtime
-  ./start-macos.sh --play                  CrossArch + ARM64EC, 1080p, full prewarm
+  ./start-macos.sh --play                  CrossArch + ARM64EC host, 1080p, full prewarm
   ./start-macos.sh --play --series-x       Native 1080p, hardware RT, 30 FPS cap, no frame generation
   ./start-macos.sh --play --series-x --1440p    Native 2304x1440 (16:10), hardware RT
   ./start-macos.sh --benchmark --record drive    Record a 36-second drive from a save copy
   ./start-macos.sh --benchmark             Replay your saved benchmark automatically
   ./start-macos.sh --benchmark --rush-hour Run PengVIn's scripted 150-second benchmark
   ./start-macos.sh --play --selective      Start sooner with selective prewarming
-  ./start-macos.sh --play --no-arm64ec     Use CrossArch without the native DLL
-  ./start-macos.sh --setup-crossarch       Build CrossArch + ARM64EC without playing
+  ./start-macos.sh --play --no-arm64ec     Use the x64 host without the native DLL
+  ./start-macos.sh --setup-crossarch       Set up CrossArch + ARM64EC host and DLL
   ./start-macos.sh --setup-crossarch --choose   Select a moved game
   ./start-macos.sh --play --check          Check CrossArch runtime files only
   ./start-macos.sh --play --probe          Test CrossArch and GPU without the game
