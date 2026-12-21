@@ -367,6 +367,11 @@ pub(super) fn apply(
                     right_y: input.right_y,
                 }
             }
+            Sample::MissedAction => {
+                state.finished = true;
+                finish("Rush Hour missed action");
+                PadState::default()
+            }
             Sample::Done(success) => {
                 state.finished = true;
                 finish(if success {

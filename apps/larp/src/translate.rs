@@ -896,10 +896,30 @@ fn spawn_workers<'scope, 'env: 'scope>(
     threads: usize,
     work: impl Fn() + Copy + Send + 'scope,
 ) -> std::io::Result<()> {
+    // A scope can finish after the last Rust closure drops, before the OS
+    // thread finishes DLL detach. Under ARM64EC Wine that race can hang
+    // LdrShutdownProcess even after all the shader files are on disk.
+    let mut workers = Vec::with_capacity(threads);
+    let mut result = Ok(());
     for _ in 0..threads {
-        larp_gpu::pipeline::worker_builder().spawn_scoped(scope, work)?;
+        match larp_gpu::pipeline::worker_builder().spawn_scoped(scope, work) {
+            Ok(worker) => workers.push(worker),
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
     }
-    Ok(())
+    let mut panic = None;
+    for worker in workers {
+        if let Err(payload) = worker.join() {
+            panic.get_or_insert(payload);
+        }
+    }
+    if let Some(payload) = panic {
+        std::panic::resume_unwind(payload);
+    }
+    result
 }
 
 /// How many threads translate (`jobs`, else every one of `logical`
