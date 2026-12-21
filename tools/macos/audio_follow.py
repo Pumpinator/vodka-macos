@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import setup
@@ -116,14 +117,52 @@ def signature():
     return " ".join(setup.digest(p) for p in (DRIVER, PROBE, PATCH))
 
 
-def configure_play(env, home, wine, *, benchmark=False):
-    # Opt in once, per checkout. Explicit requests still fail loudly.
+def install(wine, lib, archive=None):
+    import translator
+    build_pinned(wine, archive)
+    home = OUTPUT / "check"
+    enable(translator.settings(home, translator.CROSS, wine, lib), home, wine)
+    (OUTPUT / "enabled").write_text(signature() + "\n")
+    (OUTPUT / "declined").unlink(missing_ok=True)
+    print("Enabled live audio switching for CrossArch play and benchmarks.", flush=True)
+
+
+def setup_default(wine, lib):
+    # Like the other CrossArch downloads, offer the pinned source once in
+    # Terminal. Headless starts must never block on a prompt or record a refusal.
+    mode = os.getenv("LARP_MACOS_AUDIO_FOLLOW_DEFAULT")
+    if mode == "0" or (OUTPUT / "enabled").is_file():
+        return
+    if mode == "1" and DRIVER.is_file() and PROBE.is_file():
+        return  # Explicit developer build, checked by enable() at launch.
+    declined = OUTPUT / "declined"
+    if declined.is_file() and mode != "1":
+        return
+    if not sys.stdin.isatty():
+        print("Live audio switching needs one interactive setup. Run ./start-macos.sh --setup-audio.", flush=True)
+        return
+    try:
+        install(wine, lib)
+    except SystemExit:
+        # setup.approve exits on a declined download. Only audio is optional.
+        if mode == "1":
+            raise
+        declined.touch()
+        print("Using standard Wine audio. Run ./start-macos.sh --setup-audio to enable switching.", flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if mode == "1":
+            raise
+        print(f"Live audio setup unavailable ({error}). Using standard Wine audio.", flush=True)
+
+
+def configure_play(env, home, wine):
+    # Rush Hour goes through the same device check as a regular game.
     mode = os.getenv("LARP_MACOS_AUDIO_FOLLOW_DEFAULT")
     if mode == "1":
         enable(env, home, wine)
         return
     marker = OUTPUT / "enabled"
-    if mode == "0" or benchmark or not marker.is_file():
+    if mode == "0" or not marker.is_file():
         return
     try:
         if marker.read_text().strip() != signature():
@@ -171,7 +210,7 @@ def main():
     import translator
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--install", action="store_true", help="Build, check and enable for CrossArch play")
+    mode.add_argument("--install", action="store_true", help="Build, check and enable for CrossArch play and benchmarks")
     parser.add_argument("--archive", type=Path, help="Use a locally cached, checksum-verified v15 archive")
     mode.add_argument("--build", action="store_true", help="Build only the private driver and x64 WASAPI probe")
     mode.add_argument("--probe", action="store_true", help="Verify backend and default output without playing sound")
@@ -186,14 +225,11 @@ def main():
     wine, lib, _ = translator.resolve_runtime(translator.CROSS, setup.load_paths())
     if args.build:
         build(wine, args.source, args.headers, args.coreaudio)
+    elif args.install:
+        install(wine, lib, args.archive)
     else:
-        if args.install:
-            build_pinned(wine, args.archive)
         home = OUTPUT / "check"
         enable(translator.settings(home, translator.CROSS, wine, lib), home, wine)
-        if args.install:
-            (OUTPUT / "enabled").write_text(signature() + "\n")
-            print("Enabled live audio switching for CrossArch play in this checkout.")
 
 
 if __name__ == "__main__":

@@ -172,13 +172,16 @@ LARP_MACOS_FSR4_INLINE=1 ./start-macos.sh --play --fsr4 full-rg
 
 #### Switch audio outputs during play
 
-For CrossArch with MetalSharp Wine v15, quit the game and run
-`./start-macos.sh --setup-audio` once from this checkout. Setup asks
+Live switching is the default for CrossArch play and benchmarks with
+MetalSharp Wine v15. The first interactive setup asks
 before downloading an 84 MB [pinned Wine source archive](https://github.com/metalsharp/MetalSharp-Wine/tree/fd68ac7c0611e34f83c2ede1614b05d448afbb12).
 It checks the archive digest, generates the audio headers with Wine’s
 own IDL compiler and builds a private ARM64 CoreAudio driver. The signed
 Wine app and the original prefix stay untouched. The launcher enables
-the driver for regular CrossArch play only after the silent probe passes.
+the driver after a silent probe passes. If you decline, VODKA remembers
+that choice in this checkout. To retry, close the game and run
+`./start-macos.sh --setup-audio` in Terminal. Unattended launches reuse
+the installed driver and never prompt for a download.
 
 Start normally. Select **Control Center → Sound → AirPods** or pick the
 Mac speakers. The driver checks the default every half second and moves
@@ -190,8 +193,7 @@ Look for `vodkaaudio: switched render device` in the game log.
 If the device or driver fails the startup check, the launcher warns and
 uses standard Wine audio. Use `LARP_MACOS_AUDIO_FOLLOW_DEFAULT=0` for a
 single launch with the standard driver, or `=1` to require the private
-driver and stop on a failed check. Benchmarks use standard audio unless
-explicitly overridden. Run `python3 tools/macos/audio_follow.py --probe`
+driver and stop on a failed check. Run `python3 tools/macos/audio_follow.py --probe`
 to check the installation without starting the game.
 
 For an offline build, supply the matching source tarball with

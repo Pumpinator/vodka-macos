@@ -546,6 +546,8 @@ def main():
         elif not ready:
             print("Building the x64 VODKA host.", flush=True)
             subprocess.run(["sh", "tools/macos/build.sh"], check=True)
+        import audio_follow
+        audio_follow.setup_default(wine, lib)
         if not args.if_needed:
             flag = "" if args.arm64ec else " --no-arm64ec"
             print(f"Setup complete. Play with ./start-macos.sh --play{flag}", flush=True)

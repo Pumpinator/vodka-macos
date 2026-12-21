@@ -160,11 +160,13 @@ class Paths(unittest.TestCase):
                  patch.object(sys, "argv", ["setup.py", "--setup-crossarch", str(self.game)]), \
                  patch.object(setup, "require_tools"), patch.object(setup, "compiler", return_value=self.game), \
                  patch("translator.resolve_runtime", return_value=(wine, lib, "4.0b4")) as resolve, \
+                 patch("audio_follow.setup_default") as audio, \
                  patch("packages.build_arm64ec_host") as host, patch("packages.build_arm64ec") as native, \
                  patch.object(setup, "pick", side_effect=AssertionError("unexpected picker")), \
                  patch.object(setup.os, "chdir"), patch.object(setup.subprocess, "run") as build, patch("builtins.print"):
                 setup.main()
                 resolve.assert_called_once_with("crossarch", saved, install=True)
+                audio.assert_called_once_with(wine, lib)
                 native.assert_called_once_with()
                 host.assert_called_once_with()
                 build.assert_not_called()
@@ -182,6 +184,7 @@ class Paths(unittest.TestCase):
              patch.object(setup.platform, "mac_ver", return_value=("27.2.1",)), \
              patch.object(sys, "argv", ["setup.py", "--setup-crossarch", "--if-needed"]), \
              patch.object(setup, "compiler", return_value=self.game), patch.object(setup, "save_paths") as save, \
+             patch("audio_follow.setup_default"), \
              patch("translator.resolve_runtime", return_value=(self.game, self.root, "4.0b4")), \
              patch("translator.BINARY", binary), patch("translator.EC_HOST", binary), patch("translator.KERNELS", dll), \
              patch("packages.build_arm64ec_host") as host, \

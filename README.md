@@ -26,7 +26,8 @@ or CrossOver Preview for this path.
    (125 MB) for ARM64EC. If you don't have the Microsoft import libraries,
    setup also offers to install msitools and download 289 MB of build packages.
    VODKA checks the Wine, shader compiler, LLVM-MinGW and Microsoft package
-   downloads against pinned SHA-256 hashes.
+   downloads against pinned SHA-256 hashes. CrossArch also offers an 84 MB
+   Wine source download for automatic audio switching.
 5. Keep Terminal open. VODKA builds, tests CrossArch and the GPU, prepares
    shaders and launches the game. The first build and full prewarm can take
    several minutes. Wait for the pipeline counter before playing.
@@ -70,13 +71,13 @@ The launcher leaves your app and game files in place.
 
 ### Switch to AirPods during a game
 
-After setting up CrossArch, close the game and run
-`./start-macos.sh --setup-audio` once. On the next regular launch, choose
-AirPods in **Control Center → Sound**. Playback follows the Mac’s default
-output in both directions without relaunching. Allow a moment for the switch.
+CrossArch follows **Control Center → Sound** by default during play and
+benchmarks. Accept the Wine source download during setup to build the
+private MetalSharp Wine v15 audio driver. Choose AirPods or the Mac speakers
+while playing and allow a moment for playback to switch.
 
-This optional setup builds a private driver for MetalSharp Wine v15.
-For a USB interface or other device that has trouble switching, launch
+If you skipped setup, close the game and run `./start-macos.sh --setup-audio`
+to retry. For a USB interface or other device that has trouble switching, launch
 with `LARP_MACOS_AUDIO_FOLLOW_DEFAULT=0 ./start-macos.sh --play`.
 See [audio setup and troubleshooting](docs/macos.md#switch-audio-outputs-during-play).
 

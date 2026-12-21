@@ -383,7 +383,7 @@ def main(argv=None):
     env.update(overrides)
     if args.play and args.translator == CROSS:
         import audio_follow
-        audio_follow.configure_play(env, home, wine, benchmark=args.benchmark)
+        audio_follow.configure_play(env, home, wine)
     if args.thread_qos:
         print("Requesting WINE_THREAD_QOS=1 (requires Wine support)", flush=True)
     evidence = probe(env)

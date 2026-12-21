@@ -315,7 +315,10 @@ class Comparison(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "isolated D3DMetal pipeline caches"):
                             t.main(bench)
                         ec_host.write_bytes(ec_host.read_bytes() + b" D3DM_SAMPLE_NAN_TO_ZERO D3DM_MIN_LOD_CLAMP D3DM_FLUSH_POS_INF_TO_NAN")
-                        t.main(bench)
+                        with patch("audio_follow.configure_play", autospec=True) as audio:
+                            t.main(bench)
+                            audio.assert_called_once()
+                            self.assertIs(audio.call_args.args[0], run.call_args.kwargs["env"])
                         self.assertEqual({k: run.call_args.kwargs["env"][k] for k in settings}, settings)
                         self.assertNotIn("D3DM_BOUNDS_CHECK", run.call_args.kwargs["env"])
                         self.assertNotIn("D3DM_POSITION_INVARIANCE", run.call_args.kwargs["env"])
