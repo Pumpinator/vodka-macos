@@ -197,6 +197,8 @@ def main(argv=None):
     parser.add_argument("--gptk", help="GPTK 4 beta 4 redist/lib or containing directory")
     parser.add_argument("--output", choices=tuple(setup.OUTPUT_SIZES), default="720p",
                         help="Series S output size, keeping the internal resolution at 1280x720")
+    parser.add_argument("--series-s", action="store_true",
+                        help="Rush Hour at 720p to 1080p with hardware RT, uncapped and no frame generation")
     parser.add_argument("--series-x", action="store_true",
                         help="Series X, hardware RT, 30 FPS cap, native 1080p and no generated frames by default")
     parser.add_argument("--1440p", dest="native_1440", action="store_true",
@@ -229,11 +231,16 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--name", help="Local benchmark name")
     args = parser.parse_args(argv)
+    if args.series_s and (not args.benchmark or not args.rush_hour or args.series_x or args.vsync
+                          or args.output != "1080p" or args.framegen or args.native_1440):
+        parser.error("Use ./start-macos.sh --benchmark --rush-hour --series-s without --framegen or --1440p")
+    if args.series_s and ((args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src):
+        parser.error("Series S Rush Hour requires MetalFX. Use --fsr4 off.")
     if args.no_vsync and not (args.benchmark and args.rush_hour and args.framegen):
         parser.error("Benchmark --no-vsync requires --rush-hour and --framegen")
     if args.benchmark:
-        if not (args.play and args.series_x and args.arm64ec and args.vsync and args.thread_qos):
-            parser.error("Use ./start-macos.sh --benchmark to launch the Series X preset")
+        if not (args.play and args.arm64ec and args.thread_qos and (args.series_s or (args.series_x and args.vsync))):
+            parser.error("Use ./start-macos.sh --benchmark to launch the benchmark preset")
         if args.rush_hour and (args.record or args.seconds is not None):
             parser.error("Rush Hour has a fixed route and duration. Omit --record and --seconds.")
     elif args.rush_hour or args.record or args.name is not None or args.seconds is not None:
@@ -260,7 +267,7 @@ def main(argv=None):
         variant += "-x1080"
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
-    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play and not args.series_x else {}
+    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play and not (args.series_x or args.series_s) else {}
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")
     history = None
@@ -314,6 +321,8 @@ def main(argv=None):
         with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if image.find(b"Rush Hour" if args.rush_hour else b"LARP_MACOS_ROUTE_FILE") < 0:
                 raise ValueError("Update this build with ./start-macos.sh --setup-crossarch first.")
+            if args.series_s and image.find(b"invalid Series S benchmark preset") < 0:
+                raise ValueError("Rebuild for Series S Rush Hour with ./start-macos.sh --setup-crossarch")
             if any(image.find(key.encode()) < 0 for key in sampling):
                 raise ValueError("Rebuild for isolated D3DMetal pipeline caches before testing sampling flags.")
             if os.environ.get("LARP_HEAP_DIRECT") == "parallel" and image.find(b"LARP_HEAP_DIRECT=parallel") < 0:
@@ -345,6 +354,9 @@ def main(argv=None):
             overrides["LARP_MVFG_FALLBACK"] = "0"
             if args.benchmark and os.getenv("LARP_MACOS_INLINE_FG") == "1":
                 overrides["LARP_MACOS_INLINE_FG"] = "1"
+    if args.series_s:
+        overrides.update(LARP_UPSCALER="dlss", LARP_FRAME_GENERATION="off",
+                         LARP_FRAME_RATE="0", LARP_RT="hardware")
     if args.vsync and not args.no_vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
@@ -456,7 +468,7 @@ def main(argv=None):
                     env[key] = value
             session = benchmark.Session(HOME, args.name, args.record, args.seconds, rush_hour=args.rush_hour)
             data = session.data
-            session.configure(env, visuals=os.environ.get("VODKA_BENCHMARK_VISUALS") == "1",
+            session.configure(env, series_s=args.series_s, visuals=os.environ.get("VODKA_BENCHMARK_VISUALS") == "1",
                               motion=os.environ.get("VODKA_BENCHMARK_MOTION") == "1",
                               guided=os.environ.get("VODKA_BENCHMARK_GUIDED") == "1")
         else:

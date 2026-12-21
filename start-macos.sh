@@ -36,6 +36,8 @@ CrossArch play options
 Benchmark options
   --benchmark [--name NAME] [--record drive|run [--seconds 10-600]]
   --benchmark --rush-hour [--name NAME] [--1440p] [--framegen]
+  --benchmark --rush-hour --series-s [--name NAME]
+      Series S, 720p to 1080p, hardware RT, uncapped, no generated frames
   Benchmarks default to Series X, native 1080p, hardware RT and a private save.
   Rush Hour copies the current save or a named recording's starting save.
   --1440p selects 2304x1440 (16:10). --framegen requests MetalFX 2x.
@@ -90,6 +92,11 @@ if [ "${1:-}" = --benchmark ]; then
         exit 1
     fi
     check_running
+    for arg in "$@"; do
+        if [ "$arg" = --series-s ]; then
+            exec /usr/bin/python3 -B tools/macos/play.py crossarch --thread-qos --output 1080p --play --arm64ec --benchmark "$@"
+        fi
+    done
     exec /usr/bin/python3 -B tools/macos/play.py crossarch --thread-qos --output 1080p --vsync --play --arm64ec --series-x --benchmark "$@"
 fi
 if [ "${1:-}" = --play ]; then

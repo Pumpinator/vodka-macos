@@ -197,6 +197,12 @@ starting location, sets the clock to 17:45 and requests sunny weather.
 Allow time for streaming, vehicle creation and an eight-second warmup.
 There are 150 measured seconds and a two-second cooldown.
 
+Add `--series-s` for an uncapped 1280×720 to 1920×1080 MetalFX run with
+hardware ray tracing and no generated frames. This preset requires the
+updated CrossArch executable. The report checks the console profile,
+MetalFX input and output, applied frame cap (zero), VSync, generated
+frame count and actual DXR builds. Compare runs within one preset.
+
 Rush Hour steers toward fixed waypoints, adjusts velocity and clears
 blocking ambient vehicles. It checks both vehicle entries before driving.
 If the character misses a seat, the run ends without a score. Treat the test as a

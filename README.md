@@ -81,6 +81,12 @@ frame generation off. Add `--1440p` for native 2304×1440 (16:10) or
 `--framegen` for MetalFX 2×. You can combine both options. The report
 counts real and generated frames separately.
 
+For an **uncapped Series S** run, use
+`./start-macos.sh --benchmark --rush-hour --series-s`. This preset renders
+1280×720, upscales to 1920×1080 with MetalFX and keeps hardware RT on.
+VSync and frame generation are off. The console line in the log shows
+the selected profile even when the shared executable has a Series X build label.
+
 Add `--name default` to reuse the frozen save from an existing recording.
 The recording itself stays unchanged.
 

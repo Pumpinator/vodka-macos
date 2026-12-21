@@ -324,6 +324,19 @@ class Comparison(unittest.TestCase):
                         ec_host.write_bytes(ec_host.read_bytes() + b" LARP_HEAP_DIRECT=parallel")
                         t.main(bench)
                         self.assertEqual(run.call_args.kwargs["env"]["LARP_HEAP_DIRECT"], "parallel")
+                    series_s = [arg for arg in bench if arg not in ("--vsync", "--1440p", "--series-x")] + ["--series-s"]
+                    with self.assertRaisesRegex(ValueError, "Series S Rush Hour"):
+                        t.main(series_s)
+                    ec_host.write_bytes(ec_host.read_bytes() + b" invalid Series S benchmark preset")
+                    t.main(series_s)
+                    self.assertIn("series-s", run.call_args.args[0])
+                    preset = run.call_args.kwargs["env"]
+                    self.assertNotIn("LARP_VSYNC", preset)
+                    self.assertNotIn("LARP_NO_TEARING", preset)
+                    for key, expected in dict(LARP_RT="hardware", LARP_FRAME_RATE="0", LARP_FRAME_GENERATION="off",
+                                              LARP_UPSCALER="dlss", LARP_UPSCALER_SCALE="0.66666667",
+                                              LARP_RESOLUTION="1920x1080").items():
+                        self.assertEqual(preset[key], expected)
                     t.main([*bench, "--framegen", "--no-vsync"])
                 x = run.call_args.kwargs["env"]
                 self.assertEqual(x["LARP_SHADER_PROFILES"], "*=wideloads")

@@ -100,6 +100,8 @@ class Start(unittest.TestCase):
         route = ["translator.py", "crossarch", "--thread-qos", "--output", "1080p",
                  "--vsync", "--play", "--arm64ec", "--series-x", "--benchmark"]
         self.assertEqual(self.options("--benchmark"), route)
+        self.assertEqual(self.options("--benchmark", "--rush-hour", "--series-s"),
+                         [arg for arg in route if arg not in ("--vsync", "--series-x")] + ["--rush-hour", "--series-s"])
         opts = ["--name", "road", "--record", "drive", "--seconds", "36"]
         self.assertEqual(self.options("--benchmark", *opts), route + opts)
         self.assertEqual(self.invoke("--benchmark", FAKE_PROCESS="/a/vodka.exe").returncode, 1)

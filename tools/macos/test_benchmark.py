@@ -113,6 +113,30 @@ class Route(unittest.TestCase):
         result, _ = b.inspect(lines, "rush-hour", 150, None)
         self.assertFalse(result["valid"])
 
+    def test_series_s_requires_actual_uncapped_720p_and_hardware_rt(self):
+        lines = [line.replace("Xbox Series X", "Xbox Series S").replace("input=1920x1080", "input=1280x720")
+                 for line in list(take())[:7]]
+        lines.extend(["settings the title's first settings apply: ours put in: frame_rate 0 (the title's 30)",
+                      "swap chain: presenting to a window vsync=false sync_interval=0"])
+        start = dt.datetime(2027, 1, 15, 8, tzinfo=dt.timezone.utc)
+        for i in range(1, 1501):
+            t = start + dt.timedelta(milliseconds=i * 100)
+            lines.append(f"{t.isoformat()} WARN hitch: frame interval exceeded threshold dt_ms=100 draws=4000")
+        lines.append("2027-01-15T08:02:32Z INFO benchmark end complete")
+        def score(rows):
+            return b.inspect(rows, b.RUSH_HOUR, 150, None, series_s=True)[0]
+        result = score(lines)
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual(result["preset"], dict(console="Series S", render="1280x720", output="1920x1080",
+                                                 fps_cap=0, upscaler="MetalFX", frame_generation="off",
+                                                 ray_tracing="hardware"))
+        for before, after in [("Xbox Series S", "Xbox Series X"), ("frame_rate 0", "frame_rate 30"),
+                              ("vsync=false", "vsync=true"), ("sync_interval=0", "sync_interval=1"),
+                              ("input=1280", "input=1920"), ("output=1920", "output=1280"),
+                              ("generated=0", "generated=2"), ("recorded=1", "recorded=0")]:
+            with self.subTest(before=before):
+                self.assertFalse(score([line.replace(before, after) for line in lines])["valid"])
+
     def test_rush_hour_named_seed_is_verified_and_read_only(self):
         take = self.home / "benchmarks" / "default"
         seed = take / "seed"

@@ -130,7 +130,7 @@ def interpolation_counts(lines, start, end):
 
 
 def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
-            resolution="1920x1080", frame_generation="off"):
+            resolution="1920x1080", frame_generation="off", series_s=False):
     lines = [rates.plain_line(line) for line in lines]
     # Metal may recover at load and keep presenting. Report the fault even
     # if the route controller later stops before there is a score to reject.
@@ -170,8 +170,10 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
                   end=dt.datetime.fromtimestamp(start + seconds, dt.timezone.utc).isoformat())
     rates_in_run = [line for line in lines if "macOS frame rates " in line
                     and start + skip <= rates.timestamp(line.split()[0]).timestamp() < start + seconds]
-    result["preset"] = dict(console="Series X", render=resolution, output=resolution,
-                            upscaler="MetalFX", fps_cap=30, ray_tracing="hardware",
+    console = "Series S" if series_s else "Series X"
+    render = "1280x720" if series_s else resolution
+    result["preset"] = dict(console=console, render=render, output=resolution,
+                            upscaler="MetalFX", fps_cap=0 if series_s else 30, ray_tracing="hardware",
                             frame_generation=frame_generation)
 
     def reject(reason):
@@ -220,14 +222,21 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
             result["comparable"] = False
     evaluated = [line for line in lines if "MetalFX: first frame evaluated " in line]
     rendered = (len(evaluated) == 1
-                and re.search(rf"\binput={resolution} output={resolution}\b", evaluated[0])
+                and re.search(rf"\binput={render} output={resolution}\b", evaluated[0])
                 and rates.timestamp(evaluated[0].split()[0]).timestamp() <= start - 3)
-    if not (any(line.startswith("console ") and "Xbox Series X" in line for line in lines)
+    if not (any(line.startswith("console ") and f"Xbox {console}" in line for line in lines)
             and rendered
             and any("host ray tracing: on" in line for line in lines)
             and any(re.search(rf"\bframe_generation={frame_generation}\b", line) for line in lines)
             and any(re.search(r"\bdxr_builds_recorded=[1-9]", line) for line in rates_in_run)):
-        reject(f"Missing Series X {resolution} native input/output, hardware RT or frame generation evidence")
+        reject(f"Missing {console} {render} to {resolution}, hardware RT or frame generation evidence")
+    if series_s:
+        applied = [line for line in lines if "the title's first settings apply" in line]
+        swaps = [line for line in lines if "swap chain: presenting to a window" in line]
+        if (route != RUSH_HOUR or resolution != "1920x1080" or frame_generation != "off"
+                or not applied or not all(re.search(r"\bframe_rate 0\b", line) for line in applied)
+                or not swaps or not all(re.search(r"\bvsync=false sync_interval=0\b", line) for line in swaps)):
+            reject("Series S requires uncapped Rush Hour with VSync and frame generation off")
     if frame_generation == "2x":
         counts = interpolation_counts(lines, start + skip, start + seconds)
         if counts is None:
@@ -369,7 +378,8 @@ class Session:
         if fingerprint(self.data) != self.seed_hash:
             raise ValueError("Benchmark save copy failed verification")
 
-    def configure(self, env, *, visuals=False, guided=False, motion=False):
+    def configure(self, env, *, visuals=False, guided=False, motion=False, series_s=False):
+        self.series_s = series_s
         self.resolution = env.get("LARP_RESOLUTION", "1920x1080")
         self.frame_generation = env.get("LARP_FRAME_GENERATION", "off")
         if (self.resolution not in ("1920x1080", "2304x1440")
@@ -423,7 +433,8 @@ class Session:
             if motion:
                 self.experiments["VODKA_BENCHMARK_MOTION"] = "1"
                 env["LARP_CAPTURE_FRAMES"] = "24"
-        print(f"{action} • {self.route} • {self.seconds} seconds • {self.resolution} native • "
+        display = "Series S 1280x720 to 1920x1080 uncapped" if series_s else f"Series X {self.resolution} native"
+        print(f"{action} • {self.route} • {self.seconds} seconds • {display} • "
               f"MetalFX frame generation {self.frame_generation} • separate save copy", flush=True)
 
     def finish(self, log, binary):
@@ -432,7 +443,7 @@ class Session:
         playback = self.pad.read_text() if self.reference else None
         frames = []
         result, events = inspect(lines, self.route, self.seconds, self.reference, playback, frame_rows=frames,
-                                 resolution=self.resolution, frame_generation=self.frame_generation)
+                                 resolution=self.resolution, frame_generation=self.frame_generation, series_s=self.series_s)
         if self.cooldown_warning:
             result["reasons"].append(self.cooldown_warning)
         if self.experiments.get("VODKA_BENCHMARK_GUIDED"):
