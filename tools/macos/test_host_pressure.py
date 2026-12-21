@@ -1,6 +1,7 @@
 """Host telemetry can be absent, partially written or reset while sampling."""
 from pathlib import Path
 import json
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,27 @@ import host_pressure as hp
 
 
 class Pressure(unittest.TestCase):
+    def test_overlay_samples_only_its_parent_then_cleans_up(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "launch"
+            folder.mkdir()
+            samples = []
+
+            def inspect(seconds):
+                self.assertEqual(seconds, 1)
+                samples.append(struct.unpack("<QQQQ", (folder / "footprint").read_bytes()))
+
+            with patch.object(hp.os, "getppid", side_effect=[42, 42, 1]), \
+                 patch.object(hp.os, "sysconf", side_effect=[48 << 16, 16384]), \
+                 patch.object(hp, "game_footprint", side_effect=[27 << 30, None]) as read, \
+                 patch.object(hp.time, "time", side_effect=[100, 101]), \
+                 patch.object(hp.time, "sleep", side_effect=inspect):
+                hp.overlay_memory(42, folder)
+            self.assertEqual(samples, [(100, 27 << 30, 48 << 30, 100 ^ (27 << 30) ^ (48 << 30)),
+                                       (101, 0, 48 << 30, 101 ^ (48 << 30))])
+            self.assertEqual([call.args for call in read.call_args_list], [(42,), (42,)])
+            self.assertFalse(folder.exists())
+
     def test_replay_waits_for_two_consecutive_clear_readings(self):
         with patch.object(hp, "Host") as create, patch.object(hp.time, "sleep") as wait:
             host = create.return_value

@@ -175,15 +175,20 @@ for arg do
     esac
     set -- "$@" "$arg"
 done
-# The shell becomes Wine, so the assertion ends with this launch. Only
-# prevent idle sleep during play. Manual lock and sleep remain available.
-if [ "${1:-}" = run ] && [ "${VODKA_KEEP_AWAKE:-1}" = 1 ] &&
-    [ "${VODKA_TEST_STAND_IN:-0}" != 1 ] && [ -x /usr/bin/caffeinate ]; then
+# Both helpers follow this PID through exec and exit with the game.
+unset VODKA_MACOS_MEMORY
+if [ "${1:-}" = run ] && [ "${VODKA_TEST_STAND_IN:-0}" != 1 ]; then
     for arg do
         case "$arg" in
             --) break ;;
             --execute)
-                /usr/bin/caffeinate -di -w "$$" &
+                if [ "${VODKA_KEEP_AWAKE:-1}" = 1 ] && [ -x /usr/bin/caffeinate ]; then
+                    /usr/bin/caffeinate -di -w "$$" &
+                fi
+                if ram_dir=$(mktemp -d "${TMPDIR:-/tmp}/vodka-ram.XXXXXXXX"); then
+                    export VODKA_MACOS_MEMORY="$(windows "$ram_dir/footprint")"
+                    /usr/bin/python3 -B "$ROOT/tools/macos/host_pressure.py" "$$" "$ram_dir" </dev/null >/dev/null 2>&1 &
+                fi
                 break ;;
         esac
     done

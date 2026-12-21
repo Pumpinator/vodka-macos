@@ -3,7 +3,9 @@ from contextlib import contextmanager
 import ctypes as C
 import datetime as dt
 import json
+import mmap
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -222,3 +224,28 @@ def correlate(path, report, *, benchmark=False):
     if benchmark:
         report["host"].update(process_samples=checked, competing=sorted(processes),
                               swap_out_bytes=swap_out_bytes if swap_intervals else None)
+
+
+def overlay_memory(pid, directory):
+    """Publish this launch's footprint in one shared record, without polling ps."""
+    path = os.path.join(directory, "footprint")
+    record = struct.Struct("<QQQQ")
+    total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    with open(path, "x+b") as stream:
+        stream.truncate(record.size)
+        try:
+            with mmap.mmap(stream.fileno(), record.size) as page:
+                # vodka.sh execs Wine in place. Stop on reparenting, even
+                # if a later process happens to reuse the same PID.
+                while os.getppid() == pid:
+                    used = game_footprint(pid) or 0
+                    now = int(time.time())
+                    page[:] = record.pack(now, used, total, now ^ used ^ total)
+                    time.sleep(1)
+        finally:
+            os.unlink(path)
+            os.rmdir(directory)
+
+
+if __name__ == "__main__":
+    overlay_memory(int(sys.argv[1]), sys.argv[2])

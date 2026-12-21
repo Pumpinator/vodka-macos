@@ -1897,19 +1897,25 @@ pub(crate) fn private_bytes() -> u64 {
     c.PagefileUsage as u64
 }
 
-/// The process's private memory that is in the PC's physical memory (the
-/// performance panel's RAM row). The private bytes are not that on
-/// Windows: they count every page committed, touched or not, and whatever
-/// else the system charges to the process's commit. Windows reports the
-/// private working set in the longer form of the counters
-/// (`PROCESS_MEMORY_COUNTERS_EX2`, Windows 10 22H2 on); a system that
-/// fills only the short form leaves the field 0, or refuses the longer
-/// one, and the private bytes stand in: an older Windows, and Wine, whose
-/// private bytes are the anonymous memory resident or swapped out, so the
-/// same thing already.
+/// Private working set where available, with a commit fallback on older
+/// Windows. Wine on Darwin provides the resident set in the short form.
 pub(crate) fn private_resident() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if larp_core::host::on_macos() {
+        // Darwin Wine maps PagefileUsage to virtual_size. Counting reserved
+        // address space here made F9 report hundreds of GiB on a 48 GiB Mac.
+        let mut rss = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: our own process and a sized structure.
+        return if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut rss, rss.cb) } != 0 {
+            rss.WorkingSetSize as u64
+        } else {
+            0
+        };
+    }
     /// `PROCESS_MEMORY_COUNTERS_EX2`: `cb`, the page faults, six sizes
     /// (the working set's and the quotas'), `PagefileUsage`, its peak and
     /// `PrivateUsage`, `PrivateWorkingSetSize`, `SharedCommitUsage`.

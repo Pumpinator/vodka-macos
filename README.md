@@ -266,6 +266,12 @@ full preparation for one session and `--quick-start` returns to selective loadin
   into the 4K picture. F9 adapts to window size and display scaling. Adjust
   it under **F10 → Picture → Performance overlay size**. Higher output
   resolutions can lower FPS. These options also work with `--prewarm`.
+- **F9 memory on Apple silicon** shows **Game RAM** as the game process’s
+  macOS memory footprint alongside installed unified memory, in GiB.
+  **Game RSS** appears instead if only the resident set is available.
+  **GPU (shared)** uses the same memory pool and can overlap Game RAM.
+  Don’t add the two. **GPU target** and **DXGI budget** are streaming and
+  driver limits, respectively.
 - **Quick start** uses the game's `-skipToIIS` argument and waits for the
   initial Account Picker button prompts. Input during those prompts cancels
   automatic confirmation. If the prompts are different or the prompt hook is
