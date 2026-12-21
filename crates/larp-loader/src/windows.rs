@@ -87,6 +87,9 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     // Only one implementation may rewrite the zeroing loops. Keep
     // VODKA's existing CLZERO thunks on other hosts.
     if crate::rosetta::apple_translation() {
+        // Apple rewrites zeroing loops separately. Still honor the opt-in
+        // instruction counters so CrossArch can be measured independently.
+        crate::console_insn::maybe_start_clzero_stats_reporter();
         let wanted = crate::rosetta::wanted();
         if wanted.any() {
             // SAFETY: just mapped, and no title code has run.
