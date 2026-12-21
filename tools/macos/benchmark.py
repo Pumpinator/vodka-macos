@@ -54,7 +54,18 @@ def extract(lines, start_us, seconds):
     return "".join(events)
 
 
-def inspect(lines, route, seconds, reference):
+def movement_offset(events, route):
+    # Keep the recorded timing (including camera and button setup), but
+    # exclude time parked before the first deliberate pedal or stick input.
+    for row in events.splitlines():
+        us, _, lt, rt, x, y, _, _ = row.split()
+        effort = max(float(lt), float(rt)) if route == "drive" else float(x)**2 + float(y)**2
+        if effort >= (0.25 if route == "drive" else 0.25**2):
+            return int(us) / 1_000_000
+    raise ValueError("No movement input in recording")
+
+
+def inspect(lines, route, seconds, reference, playback=None):
     lines = [rates.plain_line(line) for line in lines]
     starts = [line for line in lines if "benchmark begin " in line]
     if len(starts) != 1 or not any("benchmark end complete" in line for line in lines):
@@ -62,9 +73,14 @@ def inspect(lines, route, seconds, reference):
         raise ValueError(f"Benchmark incomplete ({stop}). No score saved.")
     start = rates.timestamp(starts[0].split()[0]).timestamp()
     start_us = int(starts[0].split()[-1])
-    result = benchmark_score.score(lines, start, start + seconds, route, reference)
+    events = playback if playback is not None else extract(lines, start_us, seconds)
+    skip = movement_offset(events, route)
+    if skip < 0 or seconds - skip < 2:
+        raise ValueError("Too little driving or running after the first input")
+    result = benchmark_score.score(lines, start + skip, start + seconds, route, reference)
+    result.update(recorded_seconds=seconds, lead_in_seconds=skip)
     rates_in_run = [line for line in lines if "macOS frame rates " in line
-                    and start <= rates.timestamp(line.split()[0]).timestamp() < start + seconds]
+                    and start + skip <= rates.timestamp(line.split()[0]).timestamp() < start + seconds]
     rendered = any("MetalFX: first frame evaluated input=1920x1080 output=1920x1080" in line
                    and rates.timestamp(line.split()[0]).timestamp() < start for line in lines)
     if not (any(line.startswith("console ") and "Xbox Series X" in line for line in lines)
@@ -75,7 +91,7 @@ def inspect(lines, route, seconds, reference):
             and all(re.search(r"\bgenerated=0\b", line) for line in rates_in_run)):
         result["valid"] = result["comparable"] = False
         result["reasons"].append("Missing native Series X 1080p hardware RT or frame generation evidence")
-    return result, start_us
+    return result, events
 
 
 def win_path(path):
@@ -126,10 +142,10 @@ class Session:
                 raise ValueError("Recording format or input file changed")
             self.reference = saved["result"]
             self.route = self.reference["route"]
-            self.seconds = int(self.reference["seconds"])
+            self.seconds = int(self.reference["recorded_seconds"])
             self.seed_hash = saved["seed_sha256"]
             if (not self.reference["valid"] or self.route not in ("run", "drive")
-                    or not 10 <= self.seconds <= 600 or self.seconds != self.reference["seconds"]):
+                    or not 10 <= self.seconds <= 600 or self.seconds != self.reference["recorded_seconds"]):
                 raise ValueError("Invalid benchmark reference")
         if fingerprint(self.seed) != self.seed_hash:
             raise ValueError("The starting save has changed")
@@ -154,10 +170,10 @@ class Session:
     def finish(self, log, binary):
         with log.open(errors="replace") as stream:
             lines = list(map(rates.plain_line, stream))
-        result, start_us = inspect(lines, self.route, self.seconds, self.reference)
+        playback = self.pad.read_text() if self.reference else None
+        result, events = inspect(lines, self.route, self.seconds, self.reference, playback)
         report = dict(version=1, binary_sha256=binary, seed_sha256=self.seed_hash, result=result)
         if self.reference is None and result["valid"]:
-            events = extract(lines, start_us, self.seconds)
             with self.pad.open("x") as f:
                 f.write(events)
             report.update(pad_sha256=file_digest(self.pad), events=len(events.splitlines()))
@@ -171,7 +187,8 @@ class Session:
                 raise ValueError("Recording name was taken while the game was running")
             self.folder.rename(self.destination)
             report_path = self.destination / self.run.name / report_path.name
-        print(f"{result['fps']:.2f} native FPS • {result['distance_m']:.0f} m • "
+        print(f"Scored {result['seconds']:.2f} s after {result['lead_in_seconds']:.2f} s of setup. "
+              f"{result['fps']:.2f} native FPS • {result['distance_m']:.0f} m • "
               f"p95 {result['p95_ms']:.1f} ms • p99 {result['p99_ms']:.1f} ms • "
               f"worst {result['worst_ms']:.1f} ms\n"
               f"Over 250 ms: {result['over_250_ms']}    Over 1 s: {result['over_1000_ms']}\n"

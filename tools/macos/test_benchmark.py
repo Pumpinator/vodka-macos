@@ -34,9 +34,9 @@ class Route(unittest.TestCase):
         return b.Session(self.home, "van", "drive", 36)
 
     def test_require_active_console_real_frames_and_gameplay(self):
-        result, start = b.inspect(take(), "drive", 6, None)
+        result, events = b.inspect(take(), "drive", 6, None)
         self.assertTrue(result["valid"], result["reasons"])
-        self.assertEqual(b.extract(take(), start, 6), "0 0 0 1 0 0 0 0\n")
+        self.assertEqual(events, "0 0 0 1 0 0 0 0\n")
         for before, after in [("Xbox Series X", "Xbox Series S"), ("generated=0", "generated=2"),
                               ("input=1920", "input=1280"), ("recorded=1", "recorded=0")]:
             result, _ = b.inspect([l.replace(before, after) for l in take()], "drive", 6, None)
@@ -49,6 +49,15 @@ class Route(unittest.TestCase):
                 b.extract([l.replace(before, after) for l in take()], 999, 6)
         with self.assertRaisesRegex(ValueError, "incomplete"):
             b.inspect(list(take())[:-1], "drive", 6, None)
+
+    def test_first_pedal_excludes_loading_and_buttons_but_preserves_replay(self):
+        events = "0 8 0 0 0 0 0 0\n2000000 0 1 0 0 0 0 0\n"
+        lines = [l.replace("08:00:00Z INFO macOS", "08:00:03Z INFO macOS") for l in take()]
+        result, replay = b.inspect(lines, "drive", 6, None, events)
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual((result["recorded_seconds"], result["seconds"], result["frames"]), (6, 4, 120))
+        self.assertEqual(replay, events)
+        self.assertEqual(b.movement_offset("500000 0 0 0 0 0.6 0 0", "run"), 0.5)
 
     def test_save_isolation_and_retry(self):
         first = self.record()

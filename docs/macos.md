@@ -198,7 +198,10 @@ timed in microseconds relative to the beginning of the route. Replay
 sends these readings inside the game. Use the window close button to stop
 a test early. An incomplete recording never replaces an existing route.
 
-The report in each run folder contains per-second native frame counts,
+All recorded controls replay, including setup buttons. The FPS window
+starts at the first pedal input for a drive or left stick movement for a run
+(25% threshold) and ends with the recording. The report in each run folder
+contains the excluded lead-in, scored duration, per-second native frame counts,
 p95, p99, longest interval, counts strictly over 250 and 1000 ms, and
 position, clock and weather samples twice a second. A missing frame log,
 an idle vehicle or an unexpected player state invalidates the score.
