@@ -235,6 +235,15 @@ position difference from the recording at overlapping pose samples in
 that interval. The split helps identify an early change before traffic
 diverts you. The complete route still determines `comparable`.
 
+With macmon already installed at `/opt/homebrew/bin/macmon`, use
+`VODKA_BENCHMARK_CLOCKS=1 ./start-macos.sh --benchmark` to measure GPU
+frequency and activity, CPU and GPU power and temperature once per second.
+The optional sampler needs no administrator privileges. `game.clocks.jsonl`
+holds the readings and `result.json` → `clocks` summarizes samples inside
+the movement window. Compare the same build, warm shader cache and driving
+segment. A lower clock under sustained load and higher thermal pressure
+suggest throttling. Temperature by itself cannot establish the cause.
+
 `LARP_CARD_TIMES=1 ./start-macos.sh --benchmark` collects a separate
 GPU profile for diagnosis. Leave that option off for FPS comparisons.
 

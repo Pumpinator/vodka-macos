@@ -9,6 +9,7 @@ import shutil
 import time
 import tempfile
 
+import benchmark_clocks
 import benchmark_score
 import host_pressure
 import rates
@@ -221,6 +222,7 @@ class Session:
         frames = []
         result, events = inspect(lines, self.route, self.seconds, self.reference, playback, frame_rows=frames)
         check_conditions(result, log.with_suffix(".host.jsonl"), self.experiments)
+        benchmark_clocks.summarize(log, result)
         with (self.run / "frames.csv").open("x", newline="") as stream:
             writer = csv.DictWriter(stream, ("seconds", "frame_ms", "draws", "whole_frame", "ms_per_1000_draws"))
             writer.writeheader()
@@ -242,6 +244,11 @@ class Session:
             self.folder.rename(self.destination)
             report_path = self.destination / self.run.name / report_path.name
         draws = result["draws"]
+        if "clocks" in result:
+            clocks = result["clocks"]
+            print(f"GPU median {clocks['gpu_mhz']['median']:,.0f} MHz • "
+                  f"{clocks['gpu_active']['median']:.1%} active • "
+                  f"{clocks['samples']} clock samples", flush=True)
         if draws["frames"]:
             print(f"{draws['mean_draws_per_frame']:,.0f} draws/frame • "
                   f"{draws['ms_per_1000_draws']:.3f} ms per 1,000 draws • "

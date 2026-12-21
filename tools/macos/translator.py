@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+import benchmark_clocks
 import host_pressure
 import packages
 import setup
@@ -380,7 +381,8 @@ def main(argv=None):
         log = home/"game.log"
     print(f"Starting {variant}. If the game stops, check this log: {log}", flush=True)
     monitor = args.benchmark or (args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1")
-    with log.open("xb") as stream, host_pressure.monitor(log, monitor, benchmark=args.benchmark):
+    with log.open("xb") as stream, host_pressure.monitor(log, monitor, benchmark=args.benchmark), \
+            benchmark_clocks.monitor(log, args.benchmark):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-x" if args.series_x else "series-s", str(game),
                         "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
                        stderr=subprocess.STDOUT, check=True)
