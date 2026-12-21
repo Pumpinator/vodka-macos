@@ -12,8 +12,9 @@ import sys
 import tempfile
 import time
 
-import setup
 import host_pressure
+import packages
+import setup
 
 ROOT = setup.ROOT
 HOME = setup.HOME
@@ -31,6 +32,17 @@ SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
                 LARP_MACOS_QUICK_START="1", LARP_MACOS_MUTE="1",
                 VODKA_VIEW_TREE="0", VODKA_SWITCH_PAD="0", VODKA_SKIP_BUILD="1",
                 VODKA_PROFILE=PROFILE, MTL_HUD_ENABLED="0")
+
+
+def binary_ready(native=False, history=False):
+    # Old builds trust VirtualApple alone and can mislabel CrossArch. Check
+    # for the requested controls before reusing an existing macdev build.
+    if not BINARY.is_file() or not os.access(BINARY, os.X_OK) or not BINARY.stat().st_size:
+        return False
+    with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        return (image.find(b"VODKA_COMPARE_TRANSLATOR") >= 0
+                and (not native or image.find(b"VODKA_ARM64EC") >= 0)
+                and (not history or image.find(b"LARP_MACOS_DRAW_HISTORY") >= 0))
 
 
 def check_slice(binary, arch):
@@ -63,6 +75,48 @@ def validate(translator, wine, lib):
         if not client.is_file():
             raise ValueError(f"Missing CrossArch client {client}")
     return version
+
+
+def resolve_runtime(translator, saved, wine_arg=None, toolkit=None, *, install=False):
+    """Use the same loader and graphics libraries for initial setup and play."""
+    arm = translator == CROSS
+    name = "MetalSharp-Wine.app" if arm else "MetalSharp-Wine-x86_64.app"
+    local = ROOT/"target/macos"/name
+    wine_arg = wine_arg or (os.getenv("VODKA_ARM_WINE") if arm else None)
+    if arm and not wine_arg:
+        choices = (ROOT / name, local, packages.location(packages.WINE))
+        wine_arg = next((p for p in choices if (p / packages.WINE.executable).is_file()), None)
+        if not wine_arg and install:
+            wine_arg = packages.install(packages.WINE)
+        if not wine_arg:
+            raise ValueError("Run ./start-macos.sh --setup-crossarch to download MetalSharp Wine, "
+                             "or place MetalSharp-Wine.app next to Start VODKA.command. " + packages.WINE.url)
+    if not wine_arg and local.is_dir():
+        wine_arg = local
+    root = Path(wine_arg or saved.get("wine") or setup.default_wine()).expanduser()
+    app_loader = root / "Contents/MacOS/wine"
+    try:
+        wine = setup.wine_path(app_loader.resolve() if app_loader.is_file() else root)
+    except ValueError as exc:
+        if arm:
+            raise ValueError(f"Missing ARM64 Wine loader in {root}. Check VODKA_ARM_WINE or "
+                             "place the complete MetalSharp-Wine.app next to Start VODKA.command.") from exc
+        raise
+    pe_arch = "aarch64" if arm else "x86_64"
+    toolkit = toolkit or os.getenv("VODKA_COMPARE_GPTK")
+    bundled = wine.parent.parent / "share/metalsharp/runtime/d3dmetal-gptk4-beta4"
+    if not toolkit and bundled.is_dir():
+        toolkit = bundled
+    if not toolkit:
+        try:
+            toolkit = setup.gptk_path(wine.parent.parent, pe_arch)
+        except ValueError:
+            toolkit = saved.get("gptk")
+    if not toolkit:
+        raise ValueError("Supply --gptk with GPTK 4 beta 4. " + setup.GPTK_LINK)
+    lib = setup.gptk_path(toolkit, pe_arch)
+    version = validate(translator, wine, lib)
+    return wine, lib, version
 
 
 def settings(home, translator, wine, lib):
@@ -139,7 +193,7 @@ def main(argv=None):
     parser.add_argument("--fsr4", choices=setup.FSR4_MODES, help="opt-in FSR 4 hook for --play")
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
     parser.add_argument("--arm64ec", action="store_true",
-                        help="use the experimental native batch DLL with CrossArch")
+                        help="enable the native DLL for this explicit CrossArch comparison")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -155,7 +209,7 @@ def main(argv=None):
         if args.translator != CROSS or not (args.play or args.run):
             parser.error("--arm64ec requires crossarch and --play or --run")
         if not KERNELS.is_file():
-            raise ValueError("Build the ARM64EC DLL with tools/macos/arm64ec/build.sh first.")
+            raise ValueError("Build the ARM64EC DLL with ./start-macos.sh --setup-crossarch first.")
     variant = "crossarch-ec" if args.arm64ec else args.translator
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
@@ -171,33 +225,9 @@ def main(argv=None):
             parser.error("Choose a pipelines directory containing drawn-pipelines.txt")
     if args.run is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.run):
         parser.error("--run needs a new pair name using letters, numbers, underscores or hyphens")
-    saved = json.loads(setup.CONFIG.read_text()) if setup.CONFIG.exists() else {}
-    arm = args.translator == CROSS
-    name = "MetalSharp-Wine.app" if arm else "MetalSharp-Wine-x86_64.app"
-    local = ROOT/"target/macos"/name
-    wine_arg = args.wine or (os.getenv("VODKA_ARM_WINE") if arm else None)
-    if not wine_arg and local.is_dir():
-        wine_arg = local
-    if not wine_arg and arm:
-        raise ValueError("Supply --wine with a native ARM64 Wine app that supports 4 KiB pages.")
-    root = Path(wine_arg or saved.get("wine") or setup.default_wine()).expanduser()
-    app_loader = root / "Contents/MacOS/wine"
-    wine = setup.wine_path(app_loader.resolve() if app_loader.is_file() else root)
-    pe_arch = "aarch64" if arm else "x86_64"
-    toolkit = args.gptk or os.getenv("VODKA_COMPARE_GPTK")
-    bundled = wine.parent.parent / "share/metalsharp/runtime/d3dmetal-gptk4-beta4"
-    if not toolkit and bundled.is_dir():
-        toolkit = bundled
-    if not toolkit:
-        try:
-            toolkit = setup.gptk_path(wine.parent.parent, pe_arch)
-        except ValueError:
-            toolkit = saved.get("gptk")
-    if not toolkit:
-        raise ValueError("Supply --gptk with GPTK 4 beta 4. " + setup.GPTK_LINK)
-    lib = setup.gptk_path(toolkit, pe_arch)
-    version = validate(args.translator, wine, lib)
-    print(f"Requested {args.translator} with {wine} and D3DMetal {version} from {lib}", flush=True)
+    saved = setup.load_paths()
+    wine, lib, version = resolve_runtime(args.translator, saved, args.wine, args.gptk)
+    print(f"Runtime: {args.translator} with D3DMetal {version}\nWine: {wine}\nGraphics: {lib}", flush=True)
     launch = bool(args.run or args.play)
     if not args.probe and not launch:
         print("Files checked. Use --probe to verify the loaded translator without opening the game.")
@@ -214,16 +244,12 @@ def main(argv=None):
     if args.vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if launch:
+        build = "--setup-crossarch" if args.translator == CROSS else "--setup"
         if not BINARY.is_file() or not saved.get("game"):
-            raise ValueError("Run ./start-macos.sh --setup first to build the shared macdev binary.")
-        # Older builds trust VirtualApple alone and can mislabel CrossArch.
-        with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as binary:
-            if binary.find(b"VODKA_COMPARE_TRANSLATOR") < 0:
-                raise ValueError("Rebuild with ./start-macos.sh --setup for in-process translator checks.")
-            if args.arm64ec and binary.find(b"VODKA_ARM64EC") < 0:
-                raise ValueError("Rebuild the macdev executable with ARM64EC support first.")
-            if history and binary.find(b"LARP_MACOS_DRAW_HISTORY") < 0:
-                raise ValueError("Rebuild with ./start-macos.sh --setup for draw history support.")
+            raise ValueError(f"Run ./start-macos.sh {build} first to build the shared macdev binary.")
+        if not binary_ready(args.arm64ec, history):
+            flag = " --no-arm64ec" if args.translator == CROSS and not args.arm64ec else ""
+            raise ValueError(f"Rebuild with ./start-macos.sh {build}{flag} for the requested launch options.")
         game = setup.resolve_game(saved["game"], interactive=False)
         fxc = setup.compiler(True)
         manifest = dict(binary=setup.digest(BINARY), game=str(game), game_hash=setup.GAME_HASH,
@@ -314,7 +340,7 @@ def main(argv=None):
     else:
         shutil.copytree(pair/"seed", home/"data")
         log = home/"game.log"
-    print(f"Recording {variant} to {log}", flush=True)
+    print(f"Starting {variant}. If the game stops, check this log: {log}", flush=True)
     monitor = args.play and os.environ.get("VODKA_HOST_PRESSURE") == "1"
     with log.open("xb") as stream, host_pressure.monitor(log, monitor):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-s", str(game),
@@ -326,4 +352,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        sys.exit(f"VODKA runtime comparison: {exc}")
+        sys.exit(f"VODKA runtime: {exc}")

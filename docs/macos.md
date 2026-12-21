@@ -2,8 +2,8 @@
 
 This fork cross-compiles the Windows x64 CLI and runs it with Wine and
 D3DMetal. On macOS 27 or later, the default launcher selects
-[CrossArch](../README.md#crossarch-on-apple-silicon) when the ARM64
-MetalSharp Wine app is installed. Other installations use Rosetta 2.
+[CrossArch](../README.md#crossarch-on-apple-silicon) with ARM64EC and offers to install ARM64
+MetalSharp Wine with bundled GPTK. Earlier macOS versions use Rosetta 2.
 See the [runtime measurements](../README.md#gameplay-results-on-one-m5-pro)
 and [port comparison](macos-comparison.md).
 
@@ -28,8 +28,10 @@ zero generated frames and zero DXR builds. Exclude it from gameplay results.
 ## Running a local title
 
 Start with [the macOS launcher](../README.md#quick-start). Use
-`./start-macos.sh --setup "/path/to/game"` to save the selection and build.
-`./start-macos.sh --check` checks paths and dependencies without a build.
+`./start-macos.sh --setup-crossarch "/path/to/game"` to select the game
+and build without playing. Append `--no-arm64ec` to skip the native DLL.
+`./start-macos.sh --play --check` checks runtime files without installing
+anything. For x64 Wine use `--setup` to build and `--check` to validate paths.
 The launcher accepts a folder or a renamed executable for the known
 1.0.2.1 build. It does not move game files. The direct wrapper below
 is intended for development with Wine and the graphics libraries already
@@ -38,7 +40,7 @@ configured. Only the launcher reads the saved paths.
 ### Play options
 
 Double-click **Start VODKA.command** or run `./start-macos.sh` for automatic
-selection. The CrossArch preset uses 720p input, 1080p output, VSync,
+selection. The CrossArch preset uses ARM64EC, 720p input, 1080p output, VSync,
 hardware DXR, MetalFX 2× and full prewarming. Check the runtime with
 `./start-macos.sh --play --probe` without opening the game. After a
 shader translator update the first prewarm can take longer while the cache
@@ -114,7 +116,7 @@ command below. Keep the same save, route, output size, upscaler and frame
 generation settings when comparing runs.
 
 ```sh
-VODKA_HOST_PRESSURE=1 ./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --prewarm
+VODKA_HOST_PRESSURE=1 ./start-macos.sh --compare-runtime crossarch --thread-qos --output 1080p --vsync --play --arm64ec --prewarm
 ```
 
 | Option | What to check |

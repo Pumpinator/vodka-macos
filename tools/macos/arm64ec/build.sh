@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build only the opt-in DLL. No new Wine prefix or Microsoft SDK required.
+# Build just the native CrossArch DLL. No new Wine prefix or Microsoft SDK required.
 set -eu
 cd "$(dirname "$0")/../../.."
 cc="${VODKA_LLVM_MINGW:+$VODKA_LLVM_MINGW/bin/}arm64ec-w64-mingw32-clang"

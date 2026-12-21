@@ -1,25 +1,27 @@
 # Native ARM64EC batches for CrossArch
 
-This optional DLL runs large texture bands, descriptor layout decoding and
+This DLL runs large texture bands, descriptor layout decoding and
 libdeflate zlib streams on ARM64. The x64 executable keeps the game,
 command recording and D3DMetal integration. It passes borrowed buffers
 directly to the DLL and retains the existing texture walker for partial
 blocks, thick layouts, mip tails and small bands. The shader cache format
-is unchanged. See the [M5 Pro playtest](../../../README.md#optional-arm64ec-on-crossarch)
+is unchanged. See the [M5 Pro playtest](../../../README.md#arm64ec-on-crossarch)
 for the settings and frame timings from one session. Use the paired runs
 below to measure the effect of the DLL on your Mac.
 
-Start with a working CrossArch setup and the current macdev executable.
-Use [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)
-with `arm64ec-w64-mingw32-clang`. Set `VODKA_LLVM_MINGW` to the installation
-directory if the compiler is outside `PATH`. The standalone check uses the
-signed MetalSharp Wine app from `VODKA_ARM_WINE` or `target/macos` and the
-bundled GPTK 4 beta 4.
+Regular play uses ARM64EC by default. Run `./start-macos.sh --play`
+or double-click **Start VODKA.command**. Use `--play --no-arm64ec` to skip
+the DLL for one launch. For setup and
+a standalone correctness check without launching the game, run
 
 ```sh
-tools/macos/arm64ec/build.sh
+./start-macos.sh --setup-crossarch
 tools/macos/arm64ec/check.sh
 ```
+
+Setup looks for `arm64ec-w64-mingw32-clang` under `VODKA_LLVM_MINGW/bin`
+or on `PATH` before offering to install [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202).
+The check uses the same MetalSharp app and bundled GPTK as setup.
 
 The check exercises both implementations under the same Wine process,
 including padded rows, block compression, corrupt streams and descriptor
@@ -37,8 +39,4 @@ The candidate goes in crossarch-ec, with its own Wine prefix, cache,
 copy of the save and DLL checksum. Warm both caches equally before
 comparing the same route. Check visuals separately. Look for
 `ARM64EC enabled` in the candidate log. A missing DLL stops startup.
-Omit the flag to use ordinary CrossArch.
-
-For regular play with your active profile's save, use
-`./start-macos.sh --compare-runtime crossarch --thread-qos --vsync --output 1080p --play --arm64ec`.
-Add `--prewarm` for full preparation.
+Only the comparison launcher requires the explicit `--arm64ec` flag.

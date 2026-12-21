@@ -3,9 +3,22 @@
 # data. Keep Wine, the executable and the DLL away from any play profile.
 set -eu
 cd "$(dirname "$0")/../../.."
-app="${VODKA_ARM_WINE:-$PWD/target/macos/MetalSharp-Wine.app}"
-export WINE="$app/Contents/MacOS/wine"
-export VODKA_GPTK_LIB="${VODKA_COMPARE_GPTK:-$app/Contents/share/metalsharp/runtime/d3dmetal-gptk4-beta4}"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:$PATH"
+# Use the launcher's loader and GPTK lookup, including the cached Wine app.
+runtime="$(/usr/bin/python3 -B -c '
+import sys
+sys.path.insert(0, "tools/macos")
+import translator
+try:
+    wine, lib, _ = translator.resolve_runtime(translator.CROSS, {})
+except (OSError, ValueError) as exc:
+    sys.exit(str(exc))
+print(wine)
+print(lib)
+')"
+WINE="$(printf '%s\n' "$runtime" | head -n 1)"
+VODKA_GPTK_LIB="$(printf '%s\n' "$runtime" | tail -n 1)"
+export WINE VODKA_GPTK_LIB
 export VODKA_COMPARE_TRANSLATOR=crossarch WINE_4K_PAGES=1 GRAPHICS_BACKEND=d3dmetal
 export D3DMETAL_RUNTIME_DIR="$VODKA_GPTK_LIB"
 export LARP_MACOS_HOME="$PWD/target/macos/arm64ec/check"

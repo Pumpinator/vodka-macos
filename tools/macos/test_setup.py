@@ -147,6 +147,95 @@ class Paths(unittest.TestCase):
                 self.assertEqual(setup.os.environ["LARP_FRAME_RATE"], fps)
                 self.assertEqual(set(setup.json.loads(setup.CONFIG.read_text())), {"game", "wine", "gptk"})
 
+    def test_crossarch_setup_skips_x64_picker_and_preserves_fallback(self):
+        config = self.root/"launcher.json"
+        wine = self.root/"ARM Wine"
+        lib = self.root/"ARM GPTK"
+        for saved in ({}, {"wine": "existing loader", "gptk": "existing toolkit"}):
+            if saved:
+                config.write_text(setup.json.dumps(saved))
+            with self.subTest(saved=saved), patch.object(setup, "CONFIG", config), \
+                 patch.object(setup, "HOME", self.root), patch.dict(setup.os.environ, {}, clear=True), \
+                 patch.object(setup.platform, "mac_ver", return_value=("27.2.1",)), \
+                 patch.object(sys, "argv", ["setup.py", "--setup-crossarch", str(self.game)]), \
+                 patch.object(setup, "require_tools"), patch.object(setup, "compiler", return_value=self.game), \
+                 patch("translator.resolve_runtime", return_value=(wine, lib, "4.0b4")) as resolve, \
+                 patch("packages.build_arm64ec") as native, \
+                 patch.object(setup, "pick", side_effect=AssertionError("unexpected picker")), \
+                 patch.object(setup.os, "chdir"), patch.object(setup.subprocess, "run") as build, patch("builtins.print"):
+                setup.main()
+                resolve.assert_called_once_with("crossarch", saved, install=True)
+                native.assert_called_once_with()
+                build.assert_called_once_with(["sh", "tools/macos/build.sh"], check=True)
+                self.assertEqual(setup.json.loads(config.read_text()), dict(saved, game=str(self.game)))
+                self.assertEqual(setup.os.environ["VODKA_COMPARE_TRANSLATOR"], "crossarch")
+                self.assertEqual(setup.os.environ["VODKA_GPTK_LIB"], str(lib))
+                self.assertEqual(setup.os.environ["WINE"], str(wine))
+
+    def test_warm_crossarch_repairs_old_binary_and_missing_native_dll(self):
+        binary = self.root / "vodka.exe"
+        dll = self.root / "native.dll"
+        config = self.root / "launcher.json"
+        config.write_text(setup.json.dumps({"game": str(self.game)}))
+        with patch.object(setup, "CONFIG", config), patch.dict(setup.os.environ, {}, clear=True), \
+             patch.object(setup.platform, "mac_ver", return_value=("27.2.1",)), \
+             patch.object(sys, "argv", ["setup.py", "--setup-crossarch", "--if-needed"]), \
+             patch.object(setup, "compiler", return_value=self.game), patch.object(setup, "save_paths") as save, \
+             patch("translator.resolve_runtime", return_value=(self.game, self.root, "4.0b4")), \
+             patch("translator.BINARY", binary), patch("translator.KERNELS", dll), \
+             patch("packages.build_arm64ec") as native, patch.object(setup, "require_tools") as require, \
+             patch.object(setup.os, "chdir"), patch.object(setup.subprocess, "run") as build, patch("builtins.print"):
+            binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR")
+            binary.chmod(0o755)
+            with patch.object(sys, "argv", [*sys.argv, "--no-arm64ec"]):
+                setup.main()
+                native.assert_not_called()
+                build.assert_not_called()
+                require.assert_called_once_with(False, build=False)
+                require.reset_mock()
+            setup.main()
+            require.assert_called_once_with(False, build=True)
+            build.assert_called_once()
+            native.assert_called_once()
+            binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+            setup.main()
+            require.assert_called_with(False, build=False)
+            self.assertEqual(native.call_count, 2)
+            dll.write_bytes(b"installed")
+            setup.main()
+            self.assertEqual(native.call_count, 2)
+            build.assert_called_once()
+            save.assert_not_called()
+
+    def test_ready_binary_only_needs_probe_compiler(self):
+        with patch.object(setup.shutil, "which", return_value="gcc") as which, \
+             patch.object(setup.subprocess, "run") as run:
+            setup.require_tools(False, build=False)
+            which.assert_called_once_with("x86_64-w64-mingw32-gcc")
+            run.assert_not_called()
+
+    def test_missing_homebrew_needs_consent_before_opening_the_website(self):
+        with patch.object(setup.shutil, "which", return_value=None), \
+             patch.object(setup.subprocess, "run") as run, patch("builtins.print"), \
+             patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", return_value="y") as prompt:
+            with self.assertRaisesRegex(ValueError, "brew.sh"):
+                setup.require_tools(True, build=False)
+            run.assert_not_called()
+            prompt.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "brew.sh"):
+                setup.require_tools(False, build=False)
+            prompt.assert_called_once()
+            run.assert_called_once_with(["/usr/bin/open", "https://brew.sh/"], check=True)
+
+    def test_bad_config_keeps_the_original_file(self):
+        config = self.root / "launcher.json"
+        with patch.object(setup, "CONFIG", config):
+            for value in ("[]", "{", '{"game": 12}'):
+                config.write_text(value)
+                with self.assertRaisesRegex(ValueError, "launcher.json"):
+                    setup.load_paths()
+                self.assertEqual(config.read_text(), value)
+
     def test_no_upscaling_from_below_720p(self):
         for mode in ("quality", "ultra-quality"):
             with self.subTest(mode=mode), patch.object(setup.sys, "argv", [

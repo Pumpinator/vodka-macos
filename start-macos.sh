@@ -1,25 +1,73 @@
 #!/bin/sh
 set -eu
 root="$(cd "$(dirname "$0")" && pwd -P)"
-export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:$PATH"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/opt/mingw-w64/toolchain-x86_64/bin:$PATH"
+
+usage() {
+    cat <<'HELP'
+VODKA for Apple silicon
+  ./start-macos.sh                         Set up and play using the default runtime
+  ./start-macos.sh --play                  CrossArch + ARM64EC, 1080p, full prewarm
+  ./start-macos.sh --play --selective      Start sooner with selective prewarming
+  ./start-macos.sh --play --no-arm64ec     Use CrossArch without the native DLL
+  ./start-macos.sh --setup-crossarch       Build CrossArch + ARM64EC without playing
+  ./start-macos.sh --setup-crossarch --choose   Select a moved game
+  ./start-macos.sh --play --check          Check CrossArch runtime files only
+  ./start-macos.sh --play --probe          Test CrossArch and GPU without the game
+  ./start-macos.sh --quick-start           Use x64 Wine with Rosetta instead
+  ./start-macos.sh --setup                 Set up or rebuild x64 Wine without playing
+  ./start-macos.sh --setup --help          All standard launcher options
+
+CrossArch requires macOS 27 or newer. First launch needs your unpacked
+game (1.0.2.1), Apple Command Line Tools and Homebrew (https://brew.sh/).
+Setup asks before installing missing tools or downloading MetalSharp Wine
+and LLVM-MinGW. Keep Terminal open through shader preparation.
+
+CrossArch play options
+  --play [--4k | --selective | --no-vsync] [--no-arm64ec]
+  --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
+  --play --check | --play --probe
+For custom graphics and runtime comparisons see README.md.
+HELP
+}
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    --play) case "${2:-}" in -h|--help) usage; exit 0 ;; esac ;;
+esac
 if [ "$(uname -s)" != Darwin ] || [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
     echo "This launcher requires an Apple silicon Mac." >&2
     exit 1
 fi
-# Finder and the bare command share the preset. Keep explicit paths and
-# custom save profiles on the setup launcher, which handles those overrides.
+if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
+    echo "Install Apple's Command Line Tools with xcode-select --install, then reopen Start VODKA.command." >&2
+    case " $* " in
+        *" --check "*|*" --probe "*|*" --help "*) ;;
+        *) if [ -t 0 ]; then
+            printf 'Open the Apple installer now? [y/N] '
+            read -r answer
+            case "$answer" in y|Y|yes|YES) xcode-select --install ;; esac
+        fi ;;
+    esac
+    exit 1
+fi
+
+# Keep explicit paths and custom save profiles on the standard launcher.
+version="$(sw_vers -productVersion)"
 if [ "$#" -eq 0 ] && [ -z "${LARP_MACOS_HOME:-}${LARP_DATA_DIR:-}${VODKA_GAME:-}${WINE:-}${VODKA_GPTK_LIB:-}" ]; then
     preference="$root/.cache/default-runtime"
     if [ -f "$preference" ]; then
         if grep -qx crossarch "$preference"; then set -- --play; fi
-    elif [ -n "${VODKA_ARM_WINE:-}" ] || [ -x "$root/target/macos/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
-        version="$(sw_vers -productVersion)"
-        if [ "${version%%.*}" -ge 27 ]; then set -- --play; fi
+    elif [ "${version%%.*}" -ge 27 ]; then
+        set -- --play
     fi
 fi
 if [ "${1:-}" = --play ]; then
     shift
     cd "$root"
+    if [ "${version%%.*}" -lt 27 ]; then
+        echo "CrossArch needs macOS 27 or later. Use ./start-macos.sh --quick-start with x64 Wine." >&2
+        exit 1
+    fi
     if [ -e .git ] && [ "$(git branch --show-current)" != main ]; then
         echo "Switch to main before launching the CrossArch play preset." >&2
         exit 1
@@ -28,56 +76,64 @@ if [ "${1:-}" = --play ]; then
     sync=--vsync
     mode=--play
     option=
+    native=
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --arm64ec|--no-arm64ec)
+                if [ -n "$native" ]; then echo "Choose one ARM64EC option." >&2; exit 2; fi
+                native=$1
+                shift
+                continue ;;
             --fsr4|--fsr4-src)
                 [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
-                if [ "$1" = --fsr4 ]; then export VODKA_FSR4="$2"; else export VODKA_FSR4_SRC="$2"; fi
+                if [ "$1" = --fsr4 ]; then
+                    case "$2" in
+                        off|full|lossy|full-rg|lite|lite-rg) export VODKA_FSR4="$2" ;;
+                        *) echo "Unknown FSR 4 mode. See README.md for supported modes." >&2; exit 2 ;;
+                    esac
+                else
+                    export VODKA_FSR4_SRC="$2"
+                fi
                 shift 2
                 continue ;;
         esac
-        if [ -n "$option" ]; then echo "Specify only one play option." >&2; exit 2; fi
+        if [ -n "$option" ]; then echo "Choose one of --4k, --selective, --no-vsync, --check or --probe." >&2; exit 2; fi
         option=$1
         case "$option" in
             --4k) output=4k ;;
             --selective) : ;;
             --no-vsync) sync= ;;
             --check|--probe) mode="$option" ;;
-            *) echo 'Use --play [--4k | --selective | --no-vsync | --check | --probe] [--fsr4 MODE --fsr4-src PATH]' >&2; exit 2 ;;
+            *) echo "Unknown play option $option. Run ./start-macos.sh --help." >&2; exit 2 ;;
         esac
         shift
     done
-    set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode"
+    if [ "$mode" = --play ]; then
+        if [ "$native" = --no-arm64ec ]; then native=; else native=--arm64ec; fi
+    elif [ -n "$native" ]; then
+        echo "The runtime check and probe do not load the game DLL. Omit $native." >&2
+        exit 2
+    fi
+    set -- --compare-runtime crossarch --thread-qos --output "$output" ${sync:+"$sync"} "$mode" ${native:+"$native"}
     if [ "$mode" = --play ]; then
         if ps -axo comm= | grep -qiE '(^|[/\\])vodka\.exe$' ||
            ps -axww -o args= | grep -qiE '(^|[/\\ ])vodka[.]exe[[:space:]]+(run|prepare-shaders)([[:space:]]|$)|^[^ ]*[Pp]ython[^ ]* .*tools/macos/translator[.]py .*--play'; then
             echo "VODKA is already starting or open. No second launch." >&2
             exit 1
         fi
-        if [ ! -x target/x86_64-pc-windows-gnullvm/macdev/vodka.exe ] ||
-           [ ! -f "${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/launcher.json" ]; then
-            ./start-macos.sh --setup
-        fi
+        echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then
             if [ "$option" != --selective ]; then set -- "$@" --prewarm; fi
         elif [ -f "$history/drawn-pipelines.txt" ]; then
             set -- "$@" --draw-history "$history"
         fi
+        shift  # Drop --compare-runtime. Play owns setup and the launch lock.
+        exec /usr/bin/python3 -B tools/macos/play.py "$@"
     fi
-    echo "Series S • CrossArch • Metal 4 • 720p to $output"
 fi
 if [ "${1:-}" = --compare-runtime ]; then
     shift
     exec /usr/bin/python3 -B "$root/tools/macos/translator.py" "$@"
 fi
-if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
-    echo "Install Apple's Command Line Tools with xcode-select --install and run this again." >&2
-    if [ "${1:-}" != --check ] && [ -t 0 ]; then
-        printf 'Open the Apple installer now? [y/N] '
-        read -r ok
-        case "$ok" in y|Y|yes) xcode-select --install ;; esac
-    fi
-    exit 1
-fi
-exec /usr/bin/python3 "$root/tools/macos/setup.py" "$@"
+exec /usr/bin/python3 -B "$root/tools/macos/setup.py" "$@"

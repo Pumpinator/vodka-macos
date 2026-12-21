@@ -1,5 +1,6 @@
 """Run the real entry points against fake setup and translator scripts."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,7 @@ class Start(unittest.TestCase):
         self.env = dict(HOME=str(home), PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         for name in ("Start VODKA.command", "start-macos.sh"):
             shutil.copy2(Path(__file__).resolve().parents[2]/name, self.root/name)
+        shutil.copy2(Path(__file__).with_name("play.py"), tools)
         for name in ("setup.py", "translator.py"):
             (tools/name).write_text("import sys,json; print(json.dumps([%r, *sys.argv[1:]]))" % name)
         self.pref = self.root/".cache/default-runtime"
@@ -51,12 +53,12 @@ class Start(unittest.TestCase):
 
     def test_finder_and_shell_share_the_full_preset(self):
         expected = ["translator.py", "crossarch", "--thread-qos", "--output", "1080p",
-                    "--vsync", "--play", "--prewarm"]
+                    "--vsync", "--play", "--arm64ec", "--prewarm"]
         self.assertEqual(self.options(), expected)
         self.assertEqual(self.options(entry="Start VODKA.command"), expected)
         self.assertEqual(self.options("--play"), expected)
         self.assertEqual(self.options("--play", "--no-vsync"), [a for a in expected if a != "--vsync"])
-        self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--vsync", "--play"])
+        self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--vsync", "--play", "--arm64ec"])
 
     def test_selective_skips_only_full_prewarm_and_keeps_the_launch_guard(self):
         full = self.options("--play")
@@ -65,9 +67,9 @@ class Start(unittest.TestCase):
         self.assertEqual(self.invoke("--play", "--selective", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
         self.assertEqual(self.invoke("--play", "--selective", "--4k").returncode, 2)
 
-    def test_auto_selects_crossarch_on_supported_macs_with_arm_wine(self):
+    def test_auto_selects_crossarch_on_supported_macs_even_before_download(self):
         self.pref.unlink()
-        self.assertEqual(self.options(), ["setup.py"])
+        self.assertEqual(self.options(), self.options("--play"))
         expected = self.options("--play")
         self.assertEqual(self.options(VODKA_ARM_WINE="/my Wine.app"), expected)
         loader = self.root/"target/macos/MetalSharp-Wine.app/Contents/MacOS/wine"
@@ -82,12 +84,59 @@ class Start(unittest.TestCase):
         self.assertEqual(self.options("--play"), expected)
 
     def test_first_run_sets_up_missing_configuration_before_play(self):
+        self.pref.unlink()
         self.config.unlink()
-        result = self.invoke()
+        loader = self.root/"MetalSharp-Wine.app/Contents/MacOS/wine"
+        loader.parent.mkdir(parents=True)
+        loader.touch(mode=0o755)
+        self.assertEqual(self.options(FAKE_VERSION="26.5"), ["setup.py"])
+        result = self.invoke(entry="Start VODKA.command")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
-        self.assertEqual(calls[0], ["setup.py", "--setup"])
+        self.assertEqual(calls[0], ["setup.py", "--setup-crossarch", "--if-needed", "--arm64ec"])
         self.assertEqual(calls[1][:2], ["translator.py", "crossarch"])
+
+    def test_help_checks_and_unsupported_macos_skip_setup(self):
+        for args in (["--help"], ["--play", "--help"]):
+            help_text = self.invoke(*args)
+            self.assertEqual(help_text.returncode, 0)
+            self.assertIn("--setup-crossarch", help_text.stdout)
+            self.assertNotIn("setup.py", help_text.stdout)
+        for flag in ("--check", "--probe"):
+            result = self.invoke("--play", flag)
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn("setup.py", result.stdout)
+            self.assertEqual(self.invoke("--play", "--arm64ec", flag).returncode, 2)
+        result = self.invoke("--play", FAKE_VERSION="26.5")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--quick-start", result.stderr)
+        self.assertNotIn("setup.py", result.stdout)
+
+    def test_native_setup_and_play_use_the_same_flag(self):
+        result = self.invoke("--play", "--arm64ec", "--selective")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
+        self.assertEqual(calls[0], ["setup.py", "--setup-crossarch", "--if-needed", "--arm64ec"])
+        self.assertEqual(calls[1], self.options("--play", "--selective"))
+        self.assertIn("--arm64ec", calls[1])
+        result = self.invoke("--play", "--no-arm64ec")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
+        self.assertEqual(calls[0][-1], "--no-arm64ec")
+        self.assertEqual(calls[1], [a for a in self.options("--play") if a != "--arm64ec"])
+        self.assertEqual(self.invoke("--play", "--no-arm64ec", "--arm64ec").returncode, 2)
+
+    def test_parallel_launch_and_failed_setup_never_start_game(self):
+        with (self.config.parent / "play.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.invoke(entry="Start VODKA.command")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("No second launch", result.stderr)
+            self.assertNotIn("setup.py", result.stdout)
+        (self.root / "tools/macos/setup.py").write_text("raise SystemExit(7)")
+        result = self.invoke("--play")
+        self.assertEqual(result.returncode, 7)
+        self.assertNotIn("translator.py", result.stdout)
 
     def test_fsr4_preserves_play_preset_and_source_path(self):
         script = self.root/"tools/macos/translator.py"
@@ -95,8 +144,9 @@ class Start(unittest.TestCase):
                           "os.environ['VODKA_FSR4_SRC'], *sys.argv[1:]]))")
         self.assertEqual(self.options("--play", "--fsr4", "full-rg", "--fsr4-src", "/a b/source"),
                          ["full-rg", "/a b/source", "crossarch", "--thread-qos", "--output", "1080p",
-                          "--vsync", "--play", "--prewarm"])
+                          "--vsync", "--play", "--arm64ec", "--prewarm"])
         self.assertEqual(self.invoke("--play", "--fsr4").returncode, 2)
+        self.assertEqual(self.invoke("--play", "--fsr4", "invalid").returncode, 2)
 
     def test_explicit_options_and_custom_profiles_keep_their_route(self):
         self.assertEqual(self.options("--setup"), ["setup.py", "--setup"])
@@ -105,7 +155,7 @@ class Start(unittest.TestCase):
         for var in ("VODKA_GAME", "LARP_DATA_DIR", "LARP_MACOS_HOME", "WINE", "VODKA_GPTK_LIB"):
             self.assertEqual(self.options(**{var: "custom"}), ["setup.py"])
         self.pref.unlink()
-        self.assertEqual(self.options(), ["setup.py"])
+        self.assertEqual(self.options(), self.options("--play"))
 
     def test_guard_includes_prewarm_but_allows_inspection(self):
         for process in ("/a/vodka.exe", "vodka.exe prepare-shaders --pipelines",
@@ -117,5 +167,6 @@ class Start(unittest.TestCase):
             args = self.options("--play", mode, FAKE_PROCESS="/a/vodka.exe")
             self.assertEqual(args[-1], mode)
             self.assertNotIn("--prewarm", args)
+            self.assertNotIn("--arm64ec", args)
             self.assertNotIn("--play", args)
         self.assertEqual(self.invoke("--play", "--unknown").returncode, 2)

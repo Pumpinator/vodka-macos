@@ -105,16 +105,40 @@ class Comparison(unittest.TestCase):
             t.main(["crossarch", "--wine", str(app.parent)])
         self.assertIsNone(t.setup.metal_version(lib))
 
+        # A fresh installation needs only the signed app next to the launcher.
+        (self.root/"MetalSharp-Wine.app").symlink_to(app.parent)
+        with patch.object(t, "ROOT", self.root), patch.dict(os.environ, {}, clear=True), \
+             patch.object(t.subprocess, "run", side_effect=lipo):
+            self.assertEqual(t.resolve_runtime("crossarch", {}), (wine.resolve(), lib.resolve(), "4.0b4"))
+
+        (self.root/"MetalSharp-Wine.app").unlink()
+        with patch.object(t, "ROOT", self.root), patch.dict(os.environ, {}, clear=True), \
+             patch.object(t.setup, "HOME", self.root), patch.object(t.subprocess, "run", side_effect=lipo), \
+             patch.object(t.packages, "install", return_value=app.parent) as install:
+            with self.assertRaisesRegex(ValueError, "--setup-crossarch"):
+                t.resolve_runtime("crossarch", {})
+            install.assert_not_called()
+            t.resolve_runtime("crossarch", {}, install=True)
+            install.assert_called_once_with(t.packages.WINE)
+            cached = t.packages.location(t.packages.WINE)
+            cached.parent.mkdir()
+            cached.symlink_to(app.parent)
+            self.assertEqual(t.resolve_runtime("crossarch", {}), (wine.resolve(), lib.resolve(), "4.0b4"))
+            with self.assertRaisesRegex(ValueError, "VODKA_ARM_WINE"):
+                t.resolve_runtime("crossarch", {}, self.root/"missing", install=True)
+            install.assert_called_once()
+
     def test_arm64ec_requires_explicit_crossarch_launch(self):
         for args in [["rosetta", "--play"], ["crossarch", "--probe"]]:
             with self.assertRaises(SystemExit), patch("sys.stderr"):
                 t.main([*args, "--arm64ec"])
-        with patch.object(t, "KERNELS", self.root/"missing.dll"), self.assertRaisesRegex(ValueError, "build.sh"):
+        with patch.object(t, "KERNELS", self.root/"missing.dll"), self.assertRaisesRegex(ValueError, "--setup-crossarch"):
             t.main(["crossarch", "--arm64ec", "--run", "test"])
 
     def test_launch_uses_verified_prefix_and_snapshot(self):
         binary = self.root/"vodka.exe"
         binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR")
+        binary.chmod(0o755)
         game = self.root/"game"
         self.config.write_text(json.dumps({"game": str(game), "wine": "wine", "gptk": "lib"}))
         (self.root/"data").mkdir()
@@ -169,7 +193,7 @@ class Comparison(unittest.TestCase):
             dll.write_bytes(b"native")
             with patch.object(t, "KERNELS", dll):
                 args = ["crossarch", "--wine", "arm", "--thread-qos", "--run", "test"]
-                with self.assertRaisesRegex(ValueError, "Rebuild the macdev"):
+                with self.assertRaisesRegex(ValueError, "Rebuild.*--setup-crossarch"):
                     t.main([*args, "--arm64ec"])
                 binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
                 with patch.dict(os.environ, VODKA_ARM64EC="1"):
