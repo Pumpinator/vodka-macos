@@ -95,3 +95,52 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
         call_site(target, old, stub)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guest_test::invoke;
+
+    thread_local! {
+        static EVENTS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn callback(first: usize, cookie: usize) {
+        EVENTS.with_borrow_mut(|events| events.push((first, cookie)));
+    }
+
+    extern "C" fn original(
+        site: usize, _: unsafe extern "C" fn(), value: f64, n: u64,
+        a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64,
+    ) -> f64 {
+        if [n, a, b, c, d, e, f, g, h] != [4, 5, 6, 7, 8, 9, 10, 11, 12] {
+            return -1.0;
+        }
+        let depth = UNDER_WAY.with_borrow(Vec::len);
+        EVENTS.with_borrow_mut(|events| events.push((site, depth)));
+        if depth == 1 {
+            // SAFETY: The caller reserved two consecutive sites with this signature.
+            let nested = unsafe { invoke(site + 1, larp_after_thunk, 0.25, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+            return value + nested;
+        }
+        value
+    }
+
+    #[test]
+    fn after_thunk_preserves_nested_arguments_returns_and_cookies() {
+        let first = {
+            let mut sites = SITES.lock().unwrap();
+            let first = sites.len();
+            for cookie in [101, 202] {
+                sites.push(Site { callee: original as *const () as usize, after: callback, cookie });
+            }
+            first
+        };
+        // SAFETY: invoke uses the Win64 signature of original. The test stub
+        // sends the site index in both r11 and rcx so we can verify both.
+        let result = unsafe { invoke(first, larp_after_thunk, 2.5, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+        assert_eq!(result, 2.75);
+        assert_eq!(EVENTS.take(), [(first, 1), (first + 1, 2), (first + 1, 202), (first, 101)]);
+        assert!(UNDER_WAY.with_borrow(Vec::is_empty));
+    }
+}

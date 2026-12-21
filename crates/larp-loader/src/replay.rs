@@ -340,6 +340,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
+    use crate::guest_test::invoke;
 
     thread_local! {
         static FLAG: Cell<u8> = const { Cell::new(0) };
@@ -347,28 +348,8 @@ mod tests {
         static CALLS: RefCell<Vec<(u8, u8, u32)>> = const { RefCell::new(Vec::new()) };
     }
 
-    // Stand in for an installed stub. Let the compiler lay out a real Win64
-    // call, including a floating point argument and all eight stack words.
-    #[cfg(target_arch = "arm64ec")]
-    unsafe extern "C" {
-        #[link_name = "vodka_test_invoke"]
-        fn invoke(
-            _: *const Entry, _: unsafe extern "C" fn(), _: f64, _: u64,
-            _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64,
-        ) -> f64;
-    }
-
-    #[cfg(not(target_arch = "arm64ec"))]
-    #[unsafe(naked)]
-    unsafe extern "C" fn invoke(
-        _: *const Entry, _: unsafe extern "C" fn(), _: f64, _: u64,
-        _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64,
-    ) -> f64 {
-        std::arch::naked_asm!("mov r11, rcx", "jmp rdx");
-    }
-
     extern "C" fn setter(
-        _: *const Entry, _: unsafe extern "C" fn(), value: f64, n: u64,
+        _: usize, _: unsafe extern "C" fn(), value: f64, n: u64,
         a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64,
     ) -> f64 {
         CALLS.with_borrow_mut(|calls| calls.push((FLAG.get(), INDEX.get(), DEPTH.get())));
@@ -387,7 +368,7 @@ mod tests {
             let entry = Entry { original: AtomicUsize::new(setter as *const () as usize), dirty };
             // SAFETY: invoke and setter have matching signatures, and the
             // entry, TLS and rows remain live until the thunk returns.
-            let result = unsafe { invoke(&entry, entry.thunk(), 2.5, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+            let result = unsafe { invoke(&entry as *const Entry as usize, entry.thunk(), 2.5, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
             assert_eq!(result, 2.5);
             CALLS.take()
         };
