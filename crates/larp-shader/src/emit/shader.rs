@@ -1068,6 +1068,11 @@ impl Shader {
             {
                 self.m.guard_material_work();
             }
+            if self.pixel && fast_fp && super::lower::metal_color16()
+                && self.m.narrow_metal_colors(&self.outputs)
+            {
+                self.flags |= flags::NATIVE16;
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),

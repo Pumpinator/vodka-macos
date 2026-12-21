@@ -54,6 +54,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 mod metal_interpolation;
+mod metal_color;
 mod metal_masks;
 mod metal_pages;
 mod shifted_reads;

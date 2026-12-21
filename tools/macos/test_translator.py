@@ -46,10 +46,12 @@ class Comparison(unittest.TestCase):
 
     def test_prefix_and_paths_cannot_inherit_session(self):
         with patch.dict(os.environ, WINE_THREAD_QOS="2", WINEPREFIX="regular", LARP_DATA_DIR="regular", LARP_CACHE_DIR="regular",
-                        LARP_RESOLUTION="640x360", LARP_HEAP_SCATTER="1", ROSETTA_ADVERTISE_AVX="1"):
+                        LARP_RESOLUTION="640x360", LARP_HEAP_SCATTER="1", ROSETTA_ADVERTISE_AVX="1",
+                        D3DM_SAMPLE_NAN_TO_ZERO="0", D3DM_MIN_LOD_CLAMP="0", D3DM_FLUSH_POS_INF_TO_NAN="0"):
             env = t.settings(self.root, "crossarch", self.wine, self.lib)
         self.assertEqual(env["WINEPREFIX"], str(self.root/"prefix"))
-        for key in ("WINE_THREAD_QOS", "LARP_DATA_DIR", "LARP_CACHE_DIR", "ROSETTA_ADVERTISE_AVX", "LARP_HEAP_SCATTER"):
+        for key in ("WINE_THREAD_QOS", "LARP_DATA_DIR", "LARP_CACHE_DIR", "ROSETTA_ADVERTISE_AVX", "LARP_HEAP_SCATTER",
+                    "D3DM_SAMPLE_NAN_TO_ZERO", "D3DM_MIN_LOD_CLAMP", "D3DM_FLUSH_POS_INF_TO_NAN"):
             self.assertNotIn(key, env)
         self.assertEqual(env["LARP_RESOLUTION"], "1280x720")
         self.assertEqual(env["LARP_PERF_OVERLAY"], "1")
@@ -250,10 +252,13 @@ class Comparison(unittest.TestCase):
                         self.assertEqual(x[key], "1")
                 series = ["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--1440p"]
                 with patch.dict(os.environ, LARP_THIN_THREADS="6", LARP_DSTORAGE_WORKERS="8", LARP_INFLATE="libdeflate",
-                                LARP_MACOS_RT_VERTEX_COPY="1", LARP_MACOS_RT_SPECIALIZE="1"):
+                                LARP_MACOS_RT_VERTEX_COPY="1", LARP_MACOS_RT_SPECIALIZE="1", LARP_MACOS_BARRIER_LOOKAHEAD="1",
+                                LARP_MACOS_NATIVE_F16="color"):
                     t.main(series)
                 x = run.call_args.kwargs["env"]
+                self.assertNotIn("LARP_MACOS_NATIVE_F16", x)
                 self.assertNotIn("LARP_MACOS_RT_VERTEX_COPY", x)
+                self.assertNotIn("LARP_MACOS_BARRIER_LOOKAHEAD", x)
                 self.assertNotIn("LARP_THIN_THREADS", x)
                 self.assertNotIn("LARP_DSTORAGE_WORKERS", x)
                 self.assertNotIn("LARP_INFLATE", x)
@@ -272,7 +277,7 @@ class Comparison(unittest.TestCase):
                         t.main(bench)
                     with patch.dict(os.environ, LARP_MACOS_RT_SPECIALIZE="1"), self.assertRaisesRegex(ValueError, "Rebuild.*LARP_MACOS_RT_VERTEX_COPY"):
                         t.main(bench)
-                shader_flags = ("LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_RT_SPECIALIZE",
+                shader_flags = ("LARP_MACOS_BARRIER_LOOKAHEAD", "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_RT_SPECIALIZE",
                                 "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                                 "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                                 "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
@@ -294,6 +299,21 @@ class Comparison(unittest.TestCase):
                         t.main(bench)
                     with patch.dict(os.environ, LARP_DSTORAGE_WORKERS="0"), self.assertRaisesRegex(ValueError, "LARP_DSTORAGE_WORKERS"):
                         t.main(bench)
+                    for key in ("LARP_HEAP_COALESCE", "LARP_HEAP_GAP", "LARP_RT_FAST_TRACE",
+                                "D3DM_SAMPLE_NAN_TO_ZERO", "D3DM_MIN_LOD_CLAMP", "D3DM_FLUSH_POS_INF_TO_NAN"):
+                        with patch.dict(os.environ, {key: "typo"}):
+                            self.assertRaisesRegex(ValueError, key, t.main, bench)
+                    settings = dict(LARP_HEAP_COALESCE="1", LARP_HEAP_GAP="4096", LARP_RT_FAST_TRACE="all", LARP_MACOS_NATIVE_F16="color",
+                                    D3DM_SAMPLE_NAN_TO_ZERO="0", D3DM_MIN_LOD_CLAMP="0", D3DM_FLUSH_POS_INF_TO_NAN="1")
+                    with patch.dict(os.environ, LARP_HEAP_DIRECT="0", D3DM_BOUNDS_CHECK="0",
+                                    D3DM_POSITION_INVARIANCE="0", **settings):
+                        with self.assertRaisesRegex(ValueError, "isolated D3DMetal pipeline caches"):
+                            t.main(bench)
+                        binary.write_bytes(binary.read_bytes() + b" D3DM_SAMPLE_NAN_TO_ZERO D3DM_MIN_LOD_CLAMP D3DM_FLUSH_POS_INF_TO_NAN")
+                        t.main(bench)
+                        self.assertEqual({k: run.call_args.kwargs["env"][k] for k in settings}, settings)
+                        self.assertNotIn("D3DM_BOUNDS_CHECK", run.call_args.kwargs["env"])
+                        self.assertNotIn("D3DM_POSITION_INVARIANCE", run.call_args.kwargs["env"])
                     with patch.dict(os.environ, LARP_HEAP_DIRECT="parallel"):
                         with self.assertRaisesRegex(ValueError, "Rebuild for LARP_HEAP_DIRECT=parallel"):
                             t.main(bench)

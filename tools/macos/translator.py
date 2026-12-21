@@ -270,6 +270,16 @@ def main(argv=None):
     session = None
     if args.benchmark:
         import benchmark
+        # settings() scrubs ambient D3DM_* variables. Only opt an isolated
+        # replay into these experiments. Do not change normal play or recording.
+        sampling = {}
+        if not args.record:
+            for key in benchmark.SAMPLING_FLAGS:
+                value = os.getenv(key)
+                if value is not None:
+                    if value not in ("0", "1"):
+                        raise ValueError(f"Benchmark {key} must be 0 or 1.")
+                    sampling[key] = value
         profiles = os.getenv("LARP_SHADER_PROFILES", "").strip()
         if profiles.startswith("@"):
             raise ValueError("Use inline LARP_SHADER_PROFILES rules for reproducible benchmarks")
@@ -282,12 +292,14 @@ def main(argv=None):
         with BINARY.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if image.find(b"Rush Hour" if args.rush_hour else b"LARP_MACOS_ROUTE_FILE") < 0:
                 raise ValueError("Update this build with ./start-macos.sh --setup-crossarch first.")
+            if any(image.find(key.encode()) < 0 for key in sampling):
+                raise ValueError("Rebuild for isolated D3DMetal pipeline caches before testing sampling flags.")
             if os.environ.get("LARP_HEAP_DIRECT") == "parallel" and image.find(b"LARP_HEAP_DIRECT=parallel") < 0:
                 raise ValueError("Rebuild for LARP_HEAP_DIRECT=parallel before measuring striped writes.")
             for key in ("LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS", "VODKA_BATCH_READBACKS",
                         "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                         "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
-                        "LARP_MACOS_RT_VERTEX_COPY",
+                        "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_BARRIER_LOOKAHEAD",
                         "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
                         "LARP_MACOS_SAT_MUL", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
                 if os.getenv(key) == "1" and image.find(key.encode()) < 0:
@@ -391,7 +403,10 @@ def main(argv=None):
                 "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD", "LARP_METALFX_FG_GUARD",
             ):
                 env[key] = value
+        if not args.benchmark and env.get("LARP_MACOS_NATIVE_F16") == "color":
+            del env["LARP_MACOS_NATIVE_F16"]
         if args.benchmark:
+            env.update(sampling)
             if profiles:
                 env["LARP_SHADER_PROFILES"] = profiles
             if os.environ.get("LARP_HEAP_DIRECT") == "parallel":
@@ -400,18 +415,20 @@ def main(argv=None):
                         "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                         "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                         "LARP_IDLE_THREADS", "LARP_HEAP_SCATTER", "LARP_MACOS_RT_SPECIALIZE",
-                        "LARP_MACOS_RT_VERTEX_COPY",
+                        "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_BARRIER_LOOKAHEAD",
                         "LARP_NO_LIVE_QUADS", "LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS",
                         "VODKA_BATCH_READBACKS", "LARP_MESH_DECLARED_PRUNE",
                         "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH", "LARP_MACOS_SAT_MUL",
                         "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT"):
                 if os.environ.get(key) == "1":
                     env[key] = "1"
-            # vodka.sh defaults to zlib-rs even when the ARM64EC DLL is
-            # loaded. Compare its native libdeflate path on an isolated
-            # benchmark save without changing ordinary play or paired runs.
+            # Restrict runtime experiments to isolated benchmark saves.
+            # In particular, fast-trace BLAS may exceed fixed title slots.
             for key, choices in (("LARP_THIN_THREADS", ("4", "5", "6", "7", "8")),
                                  ("LARP_DSTORAGE_WORKERS", ("4", "8", "12")),
+                                 ("LARP_HEAP_COALESCE", ("0", "1")),
+                                 ("LARP_HEAP_GAP", ("0", "2048", "4096")),
+                                 ("LARP_RT_FAST_TRACE", ("0", "all")),
                                  ("LARP_INFLATE", ("zlib", "libdeflate"))):
                 value = os.getenv(key)
                 if value:

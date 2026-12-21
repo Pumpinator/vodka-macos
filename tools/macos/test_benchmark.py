@@ -92,6 +92,23 @@ class Route(unittest.TestCase):
         self.assertFalse(result["comparable"])
         self.assertEqual(result["frames"], 1499)
         self.assertEqual(result["disturbances"], [{"kind": "system pause", "t": 140.53}])
+        unscored = lines[-1].replace("benchmark end complete", "benchmark end Rush Hour missed action")
+        result, _ = b.inspect(lines[:-1] + [unscored], "rush-hour", 150, None)
+        self.assertEqual(result["frames"], 1499)
+        self.assertFalse(result["valid"])
+        self.assertFalse(result["comparable"])
+        self.assertEqual(result["disturbances"], [dict(kind="missed action")])
+        for event, expected in (
+                ("missed charge t=85.6 placed=2 expected=3",
+                 dict(kind="missed charge", t=85.6, placed=2, expected=3)),
+                ("missed pistol burst t=92.01 aim=89.25",
+                 dict(kind="missed pistol burst", t=92.01, aim=89.25))):
+            missed = "2027-01-15T08:01:32Z WARN Rush hour: " + event
+            result, _ = b.inspect(lines[:-1] + [missed, unscored], "rush-hour", 150, None)
+            self.assertEqual(result["frames"], 1499)
+            self.assertFalse(result["valid"])
+            self.assertFalse(result["comparable"])
+            self.assertEqual(result["disturbances"], [expected])
         del lines[40]
         result, _ = b.inspect(lines, "rush-hour", 150, None)
         self.assertFalse(result["valid"])
@@ -172,7 +189,7 @@ class Route(unittest.TestCase):
         self.assertNotIn("LARP_CAPTURE", normal)
         self.assertNotIn("LARP_CAPTURE_FRAMES", normal)
         direct = {"LARP_ONE_QUEUE": "1", "LARP_HEAP_DIRECT": "1", "LARP_OBJECT_DIRECT": "1",
-                  "LARP_MACOS_RT_SPECIALIZE": "1", "LARP_MACOS_RT_VERTEX_COPY": "1",
+                  "LARP_MACOS_RT_SPECIALIZE": "1", "LARP_MACOS_RT_VERTEX_COPY": "1", "LARP_MACOS_BARRIER_LOOKAHEAD": "1",
                   "LARP_MACOS_FOLIAGE": "1", "LARP_MACOS_FOLIAGE_V2": "1",
                   "LARP_TEXTURE_AT_CACHE": "1", "LARP_PIXEL_WAVE_SKIP": "1", "LARP_WATER_TAPS": "1",
                   "LARP_SUN_TILE_PACK": "1",
@@ -181,6 +198,12 @@ class Route(unittest.TestCase):
                   "LARP_MACOS_HITCH_REPLAY": "history", "LARP_INFLATE": "libdeflate"}
         session.configure(direct.copy())
         self.assertEqual(session.experiments, direct)
+        session.configure({"LARP_MACOS_NATIVE_F16": "color"})
+        self.assertEqual(session.experiments["LARP_MACOS_NATIVE_F16"], "color")
+        streaming = {"LARP_HEAP_COALESCE": "1", "LARP_HEAP_GAP": "4096", "LARP_RT_FAST_TRACE": "all",
+                     "D3DM_SAMPLE_NAN_TO_ZERO": "0", "D3DM_MIN_LOD_CLAMP": "0", "D3DM_FLUSH_POS_INF_TO_NAN": "1"}
+        session.configure(streaming.copy())
+        self.assertEqual(session.experiments, streaming)
         replay = {"LARP_MACOS_FAST_RCP": "1", "LARP_MACOS_NATIVE_F16": "extended",
                   "LARP_MACOS_FOLIAGE": "1", "LARP_MACOS_EC_RECORDS": "1",
                   "LARP_BARRIER_PRUNE": "1", "VODKA_BATCH_READBACKS": "1",

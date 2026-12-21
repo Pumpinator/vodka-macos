@@ -18,14 +18,17 @@ import rates
 # PengVIn's 8-second warmup and 2-second cooldown fall outside this window.
 RUSH_SECONDS = 150
 
+# D3DMetal reads these at device creation. Keep explicit zeroes in the run
+# record so a replay with relaxed sampling rules cannot look like a control.
+SAMPLING_FLAGS = ("D3DM_SAMPLE_NAN_TO_ZERO", "D3DM_MIN_LOD_CLAMP", "D3DM_FLUSH_POS_INF_TO_NAN")
 
-EXPERIMENTS = ("LARP_CARD_TIMES", "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
+EXPERIMENTS = (*SAMPLING_FLAGS, "LARP_CARD_TIMES", "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
                "LARP_MACOS_DIRECT_RECORDS", "LARP_MACOS_FIRST_USE", "LARP_MACOS_NATIVE_PREWARM",
                "LARP_MACOS_SHARED_PSO", "LARP_SHARPEN_RCAS_TILE", "LARP_MACOS_RT_REUSE",
                "LARP_MACOS_RT_COPIES", "LARP_MACOS_SHARE_STATES", "LARP_BARRIER_PRUNE",
                "LARP_MACOS_FAST_RCP", "LARP_CLZERO_STATS",
                "LARP_IDLE_THREADS", "LARP_HEAP_SCATTER", "LARP_MACOS_RT_SPECIALIZE", "LARP_NO_LIVE_QUADS",
-               "LARP_MACOS_RT_VERTEX_COPY",
+               "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_BARRIER_LOOKAHEAD",
                "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                "LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS", "VODKA_BATCH_READBACKS",
@@ -139,7 +142,10 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
         failure = ("GPU failure (address fault)" if any("kIOGPUCommandBufferCallbackErrorPageFault" in line
                                                         for line in lines) else "GPU failure")
     starts = [line for line in lines if "benchmark begin " in line]
-    if len(starts) != 1 or not any("benchmark end complete" in line for line in lines):
+    # This terminal marker is emitted only after the full drive and cooldown.
+    # Keep the measurements even if the individual warnings were filtered.
+    missed_action = route == RUSH_HOUR and any("benchmark end Rush Hour missed action" in line for line in lines)
+    if len(starts) != 1 or not (missed_action or any("benchmark end complete" in line for line in lines)):
         stop = next((line.partition("benchmark end ")[2].strip() for line in lines if "benchmark end " in line), "game closed")
         if failure:
             stop = f"{stop}, {failure}"
@@ -191,12 +197,21 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
                 kind = "route"
             elif "Rush hour: gap between script ticks" in line:
                 kind = "script gap"
+            elif "Rush hour: missed pistol burst" in line:
+                kind = "missed pistol burst"
+                reject("Rush Hour missed a scripted pistol burst")
+            elif "Rush hour: missed charge" in line:
+                kind = "missed charge"
+                reject("Rush Hour missed a scripted charge")
             else:
                 continue
             fields = {k: float(v) for k, v in re.findall(
-                r"\b(t|dt|distance_m|lost_kmh|fast_seconds)=([0-9]+(?:\.[0-9]+)?)\b", line)}
+                r"\b(t|dt|distance_m|lost_kmh|fast_seconds|aim|placed|expected)=([0-9]+(?:\.[0-9]+)?)\b", line)}
             result["disturbances"].append(dict(kind=kind, **fields))
         kinds = {event["kind"] for event in result["disturbances"]}
+        if missed_action and not kinds & {"missed pistol burst", "missed charge"}:
+            result["disturbances"].append(dict(kind="missed action"))
+            reject("Rush Hour missed a scripted action")
         if "route" in kinds:
             result["reasons"].append("Rush Hour route disturbed")
         if "system pause" in kinds:
@@ -362,11 +377,12 @@ class Session:
                 or self.route != RUSH_HOUR and (self.resolution != "1920x1080" or self.frame_generation != "off")):
             raise ValueError("Only Rush Hour supports 2304x1440 or MetalFX 2x")
         self.experiments = {k: env[k] for k in EXPERIMENTS if env.get(k) in ("0", "1")}
-        if env.get("LARP_MACOS_NATIVE_F16") in ("extended", "widen"):
+        if env.get("LARP_MACOS_NATIVE_F16") in ("extended", "widen", "color"):
             self.experiments["LARP_MACOS_NATIVE_F16"] = env["LARP_MACOS_NATIVE_F16"]
         if env.get("LARP_HEAP_DIRECT") == "parallel":
             self.experiments["LARP_HEAP_DIRECT"] = "parallel"
         for key in ("LARP_SHADER_PROFILES", "LARP_THIN_THREADS", "LARP_THIN_PRIORITY", "LARP_DSTORAGE_WORKERS", "LARP_INFLATE",
+                    "LARP_HEAP_COALESCE", "LARP_HEAP_GAP", "LARP_RT_FAST_TRACE",
                     "LARP_MACOS_FAST_WAIT", "VODKA_PROFILE",
                     "LARP_MACOS_PACING", "LARP_MACOS_INLINE_FG", "LARP_MACOS_COMPOSITE", "LARP_VSYNC",
                     "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY"):
