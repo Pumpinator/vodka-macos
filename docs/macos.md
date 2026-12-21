@@ -1755,7 +1755,9 @@ up to 64 additional predictions per loading worker.
   only exact previous draw keys, rechecks each resolved pipeline and
   spends at most one slot per worker on those reconstructed states.
   Successful one- and three-target depth draws that wait at least
-  250 ms leave long-term hints. A separate local list keeps the latest
+  250 ms leave long-term hints. Six-target mesh/pixel draws qualify
+  only after a successful wait of at least 250 ms and require the full
+  original graphics state for replay. A separate local list keeps the latest
   128 distinct depth pipelines that took at least 100 ms. Several such
   waits can delay a single frame. The reader gives recent stalls priority
   over the order in which materials were originally created.
@@ -1769,7 +1771,7 @@ up to 64 additional predictions per loading worker.
 
   Depth replay still takes at most two of eight recovery slots per worker.
   It reserves one slot per two workers for neighbouring materials when
-  available. At most two stall slots go to exact three-target records.
+  available. Exact three- and six-target records share at most two stall slots.
   Vertex/pixel pairs require a recorded stall, an exact prior draw and
   the original graphics state, including the input layout. They never
   supply a state to another shader pair. Series X retains its own
