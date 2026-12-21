@@ -9,6 +9,12 @@ import host_pressure as hp
 
 
 class Pressure(unittest.TestCase):
+    def test_competitors_are_limited_to_known_process_names(self):
+        with patch.object(hp.subprocess, "check_output", return_value=b" rustc\nPengVin.exe\nrustc\nother\n"):
+            self.assertEqual(hp.competing(), ["pengvin.exe", "rustc"])
+        with patch.object(hp.subprocess, "check_output", side_effect=OSError):
+            self.assertIsNone(hp.competing())
+
     def test_disabled_monitor_does_not_launch_a_sampler(self):
         with patch.object(hp.threading, "Thread") as worker:
             with hp.monitor(None, False):

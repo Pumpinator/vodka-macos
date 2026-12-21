@@ -4,6 +4,7 @@ import ctypes as C
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import threading
 
@@ -55,14 +56,32 @@ class Host:
                     compressed=vm.compressor * self.page if ok else None)
 
 
-def collect(path, stop):
+# Observe compiler and graphics contention without keeping unrelated process
+# names or arguments. The game thread never polls or waits on this sampler.
+def competing():
+    try:
+        snapshot = subprocess.check_output(["/bin/ps", "-Aco", "comm="], timeout=0.4,
+                                           stderr=subprocess.DEVNULL).decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = {name.strip().lower() for name in snapshot.splitlines()}
+    return sorted(name for name in names if name in {
+        "rustc", "cargo", "clang", "clang++", "swiftc", "swift-frontend", "dotnet",
+        "testhost", "pengvin", "pengvin.exe", "winmac", "winmac.exe",
+    })
+
+
+def collect(path, stop, benchmark=False):
     try:
         with path.open("x") as out:
             host = Host()
             try:
                 while True:
-                    print(json.dumps(host.sample()), file=out, flush=True)
-                    if stop.wait(1):
+                    sample = host.sample()
+                    if benchmark:
+                        sample["competing"] = competing()
+                    print(json.dumps(sample), file=out, flush=True)
+                    if stop.wait(.5 if benchmark else 1):
                         break
             finally:
                 host.close()
@@ -71,13 +90,13 @@ def collect(path, stop):
 
 
 @contextmanager
-def monitor(log, enabled):
+def monitor(log, enabled, benchmark=False):
     if not enabled:
         yield
         return
     path = log.with_suffix(".host.jsonl")
     stop = threading.Event()
-    sampler = threading.Thread(target=collect, args=(path, stop), daemon=True)
+    sampler = threading.Thread(target=collect, args=(path, stop, benchmark), daemon=True)
     sampler.start()
     try:
         yield
@@ -86,7 +105,7 @@ def monitor(log, enabled):
         sampler.join(timeout=2)
 
 
-def correlate(path, report):
+def correlate(path, report, *, benchmark=False):
     """Join hitches to bracketing host samples. Never bridge a sampling gap."""
     start = dt.datetime.fromisoformat(report["start"])
     end = dt.datetime.fromisoformat(report["end"])
@@ -94,6 +113,8 @@ def correlate(path, report):
     previous = None
     peak = {}
     count = 0
+    checked = 0
+    processes = set()
     with path.open() as stream:
         for line in stream:
             if not line.endswith("\n"):  # An in-flight append may be incomplete.
@@ -102,8 +123,11 @@ def correlate(path, report):
             when = dt.datetime.fromisoformat(row["utc"])
             if when > end + dt.timedelta(seconds=2):
                 break
-            if start <= when <= end:
+            if start <= when <= end and (not benchmark or when < end):
                 count += 1
+                if benchmark and isinstance(row.get("competing"), list):
+                    processes.update(row["competing"])
+                    checked += 1
                 for key in ("heat", "pressure", "compressed"):
                     if row[key] is not None:
                         peak[key] = max(peak.get(key, 0), row[key])
@@ -122,3 +146,5 @@ def correlate(path, report):
                             hitch["host"] = info
             previous = when, row
     report["host"] = dict(samples=count, peaks=peak)
+    if benchmark:
+        report["host"].update(process_samples=checked, competing=sorted(processes))

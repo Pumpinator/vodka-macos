@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from bisect import bisect_left
+from collections import defaultdict
 from typing import Iterable
 
 import rates
@@ -80,12 +82,46 @@ def _compare(result, ref, reasons):
         reasons.add("Motion diverges from reference")
 
 
-def score(lines: Iterable[str], start: float, end: float, route: str, reference: dict | None = None) -> dict:
+def draw_timing(rows):
+    """Group whole Present intervals by the draw counter sampled alongside dt_ms."""
+    bands = defaultdict(list)
+    missing = zero = partial = 0
+    for row in rows:
+        draws = row["draws"]
+        if not row["whole_frame"]:
+            partial += 1
+        elif draws is None:
+            missing += 1
+        elif draws == 0:
+            zero += 1
+        else:
+            bands[draws // 1000].append(row)
+
+    def summarize(group):
+        times = sorted(r["frame_ms"] for r in group)
+        total = sum(r["draws"] for r in group)
+        n = len(group)
+        # Use the ratio of sums. Averaging frame ratios gives sparse
+        # frames disproportionate influence on a draw-weighted metric.
+        return dict(frames=n, mean_draws_per_frame=round(total / n, 2) if n else None,
+                    mean_frame_ms=round(math.fsum(times) / n, 3) if n else None,
+                    p50_ms=round(statistics.median(times), 3) if n else None,
+                    p95_ms=times[math.ceil(.95 * n) - 1] if n else None,
+                    ms_per_1000_draws=round(1000 * math.fsum(times) / total, 4) if n else None)
+
+    return dict(**summarize([r for group in bands.values() for r in group]),
+                partial_frames=partial, missing_frames=missing, zero_frames=zero,
+                bands=[dict(min_draws=max(1, k * 1000), max_draws=k * 1000 + 999, **summarize(group))
+                       for k, group in sorted(bands.items())])
+
+
+def score(lines: Iterable[str], start: float, end: float, route: str, reference: dict | None = None,
+          *, frame_rows=None) -> dict:
     seconds = end - start
     if route not in ("drive", "run") or not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("Expected a drive or run route and a finite positive duration")
     drive = route == "drive"
-    frames, poses = [], []
+    frames, poses, rows = [], [], []
     closing = None
     missing, reasons = set(), set()
     try:
@@ -113,6 +149,14 @@ def score(lines: Iterable[str], start: float, end: float, route: str, reference:
                     if t >= seconds:
                         closing = (t, ms)
                         break
+                    # Older logs can lack counters. Preserve the interval for
+                    # pacing even if its draw ratio is undefined.
+                    raw = fields.get("draws", "")
+                    draws = int(raw) if re.fullmatch(r"[0-9]{1,20}", raw) else None
+                    whole = bool(frames) or t * 1000 + .05 >= ms
+                    rows.append(dict(seconds=round(t, 6), frame_ms=ms, draws=draws,
+                                     whole_frame=whole,
+                                     ms_per_1000_draws=round(1000 * ms / draws, 4) if whole and draws else None))
                     frames.append((t, ms))
                 else:
                     if fields["world"] != "true" or fields["seated"] != ("true" if drive else "false"):
@@ -163,7 +207,10 @@ def score(lines: Iterable[str], start: float, end: float, route: str, reference:
     per_second = [0] * math.ceil(seconds)
     for t, _ in frames:
         per_second[int(t)] += 1
+    if frame_rows is not None:
+        frame_rows.extend(rows)
     result = dict(route=route, seconds=round(seconds, 6), frames=len(frames), samples=poses,
+                  draws=draw_timing(rows),
                   distance_m=round(distance, 3), complete=not missing, fps_by_second=per_second,
                   fps=round(len(frames) / seconds, 3),
                   p95_ms=intervals[math.ceil(.95 * count) - 1] if count else 0.0,

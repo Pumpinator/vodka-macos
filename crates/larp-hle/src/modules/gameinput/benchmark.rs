@@ -72,8 +72,14 @@ impl Track {
             if at > us {
                 break;
             }
+            // Coalesce continuous steering samples, but keep a short button
+            // press visible for a poll even if both edges are overdue.
+            let edge = pad.buttons != self.current.buttons;
             self.current = pad;
             self.index += 1;
+            if edge {
+                break;
+            }
         }
         self.current
     }
@@ -208,7 +214,7 @@ pub(super) fn apply(
         return PadState::default();
     }
     if state.start.is_none() {
-        let rendered = larp_gpu::dlss::dispatch_sizes() == Some([1920, 1080, 1920, 1080]);
+        let rendered = larp_gpu::dlss::evaluated_sizes() == Some([1920, 1080, 1920, 1080]);
         if Instant::now() > state.deadline {
             state.finished = true;
             finish("no gameplay");
@@ -220,7 +226,11 @@ pub(super) fn apply(
             let spawn = rendered.then(crate::vehicle::benchmark_spawn).flatten();
             let control = !holding && spawn.is_some() && crate::mouselook::benchmark_camera_ready();
             if state.ready.settled(now, rendered, control) {
-                if spawn != Some(state.drive) {
+                let layout = crate::native_actions::pad_layout(crate::vehicle::Seat::Driver);
+                if state.drive && (layout.source(9) != 9 || layout.source(12) != 12) {
+                    state.finished = true;
+                    finish("drive benchmark requires LT and RT pedals");
+                } else if spawn != Some(state.drive) {
                     state.finished = true;
                     finish("save must start in the selected driving or on-foot state");
                 } else {
@@ -298,6 +308,13 @@ mod tests {
         assert_eq!(t.at(5).buttons, 4);
         assert_eq!(t.at(12).left_x, -0.7);
         assert_eq!(t.at(13), PadState::default());
+    }
+
+    #[test]
+    fn overdue_button_edges_survive_a_late_poll() {
+        let mut t = Track::read("5 4 0 0 0 0 0 0\n13 0 0 0 0 0 0 0\n", 30).unwrap();
+        assert_eq!(t.at(14).buttons, 4);
+        assert_eq!(t.at(22).buttons, 0);
     }
 
     #[test]

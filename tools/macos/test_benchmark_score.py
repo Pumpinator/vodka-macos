@@ -32,6 +32,32 @@ def log(route="drive", speed=12, offset=0, phase=0, slow=False):
 
 
 class BenchmarkScore(unittest.TestCase):
+    def test_weighted_draw_ratios_bands_and_missing_counters(self):
+        counts = iter(["10", "999", "1000", "2000", "0", "-1", "bad"])
+        lines = (s.replace("draws=102", "draws=" + next(counts, "")) if "draws=" in s else s
+                 for s in log())
+        rows = []
+        result = score(lines, START, END, "drive", frame_rows=rows)
+        self.assertTrue(result["valid"])
+        self.assertEqual(len(rows), 180)
+        self.assertFalse(rows[0]["whole_frame"])
+        self.assertIsNone(rows[0]["ms_per_1000_draws"])
+        self.assertEqual(rows[2]["ms_per_1000_draws"], 33.3)
+        self.assertIsNone(rows[4]["ms_per_1000_draws"])
+        self.assertIsNone(rows[5]["draws"])
+        draws = result["draws"]
+        self.assertEqual((draws["frames"], draws["zero_frames"], draws["missing_frames"],
+                          draws["partial_frames"]), (3, 1, 175, 1))
+        self.assertEqual(draws["ms_per_1000_draws"], round(99900 / 3999, 4))
+        self.assertEqual([g["min_draws"] for g in draws["bands"]], [1, 1000, 2000])
+        self.assertEqual(draws["bands"][0]["p50_ms"], 33.3)
+
+    def test_zero_draw_stalls_remain_in_frame_pacing(self):
+        result = score((s.replace("draws=102", "draws=0") for s in log(slow=True)), START, END, "drive")
+        self.assertEqual((result["over_250_ms"], result["over_1000_ms"]), (3, 1))
+        self.assertIsNone(result["draws"]["ms_per_1000_draws"])
+        self.assertEqual(result["draws"]["bands"], [])
+
     def test_styled_native_frames_and_outside_window(self):
         rows = ["2026-01-01T00:00:00Z INFO benchmark pose world=false", *log(),
                 "2030-01-01T00:00:00Z INFO benchmark pose world=false"]

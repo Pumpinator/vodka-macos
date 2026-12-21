@@ -206,7 +206,28 @@ p95, p99, longest interval, counts strictly over 250 and 1000 ms, and
 position, clock and weather samples twice a second. A missing frame log,
 an idle vehicle or an unexpected player state invalidates the score.
 `comparable` flags motion, distance, weather or clock drift against the
-recording. A short run cannot establish an hourly freeze rate.
+recording. The launcher also samples host pressure and looks for known
+compiler, test and game processes every half second. A match during
+movement, unavailable process sampling or GPU profiling makes a run
+standalone. A match alone cannot explain a stall. A short run cannot
+establish an hourly freeze rate.
+
+Use `result.json` → `draws` → `bands` to compare similar loads. Each
+1,000-draw range includes a sample count, mean, median and p95 frame
+time. For 30 native FPS the frame budget is 33.33 ms. The **ms per
+1,000 draws** figure is 1,000 times total frame time divided by total
+draws over whole frames with positive draw counts. It has the same
+numeric value as microseconds per draw. This includes waits, compute,
+ray tracing and streaming, so even an unchanged renderer can score
+better by submitting more cheap draws. Compare frame times on a matched
+route and check freezes before judging a change.
+
+`frames.csv` lists each in-window Present, seconds since the first
+movement input, its original interval in ms and its draw count. Ratios
+are blank for intervals starting before the window and for missing or
+zero draw counts. These frames still count toward FPS and any in-window
+stalls still count toward freezes.
+
 `LARP_CARD_TIMES=1 ./start-macos.sh --benchmark` collects a separate
 GPU profile for diagnosis. Leave that option off for FPS comparisons.
 

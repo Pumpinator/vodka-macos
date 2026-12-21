@@ -1,5 +1,7 @@
 """Local save and controller round trips. No real game or profile required."""
 from pathlib import Path
+import csv
+import json
 import tempfile
 import unittest
 
@@ -33,12 +35,38 @@ class Route(unittest.TestCase):
     def record(self):
         return b.Session(self.home, "van", "drive", 36)
 
+    def test_frame_export_and_host_evidence_only_during_drive(self):
+        session = self.record()
+        session.seconds = 6
+        session.configure({"LARP_MACOS_RT_REUSE": "1", "LARP_PHOTO_DIR": "private"})
+        logfile = session.run / "game.log"
+        logfile.write_text("\n".join(take()))
+        sidecar = logfile.with_suffix(".host.jsonl")
+        sidecar.write_text("".join(json.dumps(dict(utc=f"2027-01-15T08:00:0{t}+00:00",
+                         heat=t, pressure=1, compressed=1, competing=[name])) + "\n"
+                         for t, name in [(2, "rustc"), (6, "cargo")]))
+        session.finish(logfile, "binary")
+        report = json.loads((session.destination / session.run.name / "result.json").read_text())
+        self.assertEqual(report["experiments"], {"LARP_MACOS_RT_REUSE": "1"})
+        result = report["result"]
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["comparable"])
+        self.assertEqual(result["host"]["competing"], ["rustc"])
+        self.assertEqual(result["host"]["peaks"]["heat"], 2)
+        with (session.destination / session.run.name / "frames.csv").open() as stream:
+            frames = list(csv.DictReader(stream))
+        self.assertEqual(len(frames), result["frames"])
+        self.assertEqual(frames[0]["ms_per_1000_draws"], "")
+        self.assertEqual(frames[1]["draws"], "102")
+        self.assertAlmostEqual(float(frames[1]["ms_per_1000_draws"]), 33300 / 102, places=4)
+
     def test_require_active_console_real_frames_and_gameplay(self):
         result, events = b.inspect(take(), "drive", 6, None)
         self.assertTrue(result["valid"], result["reasons"])
         self.assertEqual(events, "0 0 0 1 0 0 0 0\n")
         for before, after in [("Xbox Series X", "Xbox Series S"), ("generated=0", "generated=2"),
-                              ("input=1920", "input=1280"), ("recorded=1", "recorded=0")]:
+                              ("input=1920", "input=1280"), ("recorded=1", "recorded=0"),
+                              ("07:59:50", "07:59:59")]:
             result, _ = b.inspect([l.replace(before, after) for l in take()], "drive", 6, None)
             self.assertFalse(result["valid"])
 

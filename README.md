@@ -77,8 +77,9 @@ For an on-foot save use `--record run`. Keep NativeAim enabled.
 
 Run **`./start-macos.sh --benchmark`** to replay it with Series X at
 1920×1080 in and out, hardware RT, a 30 FPS cap and frame generation off.
-The test reuses a fresh copy of the same starting save. It reports native FPS,
-frame times, freezes and distance. Traffic and physics can change the path.
+The test uses a fresh copy of the same starting save. It reports native FPS,
+frame times, freezes, distance and milliseconds per 1,000 draws. Each run
+also saves a per-frame CSV. Traffic and physics can change the path.
 If the route, time or weather differs, treat the result as a standalone run.
 
 Use `--name road` on both commands to keep a second route. The recording
