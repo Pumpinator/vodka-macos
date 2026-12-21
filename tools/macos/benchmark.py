@@ -18,7 +18,8 @@ import rates
 EXPERIMENTS = ("LARP_CARD_TIMES", "LARP_MACOS_NATIVE_F16", "LARP_MACOS_PAGE_READS",
                "LARP_MACOS_DIRECT_RECORDS", "LARP_MACOS_FIRST_USE", "LARP_MACOS_NATIVE_PREWARM",
                "LARP_MACOS_SHARED_PSO", "LARP_SHARPEN_RCAS_TILE", "LARP_MACOS_RT_REUSE",
-               "LARP_MACOS_RT_COPIES", "LARP_MACOS_SHARE_STATES", "LARP_BARRIER_PRUNE")
+               "LARP_MACOS_RT_COPIES", "LARP_MACOS_SHARE_STATES", "LARP_BARRIER_PRUNE",
+               "LARP_MACOS_FAST_RCP")
 
 
 def fingerprint(folder):
@@ -132,6 +133,8 @@ def check_conditions(result, path, experiments):
         result["reasons"].append("Other processes observed during gameplay: " + ", ".join(host["competing"]))
     if experiments.get("LARP_CARD_TIMES") == "1":
         result["reasons"].append("GPU timing diagnostic enabled")
+    if experiments.get("VODKA_BENCHMARK_VISUALS") == "1":
+        result["reasons"].append("Diagnostic frame capture enabled")
     if result["reasons"]:
         result["comparable"] = False
 
@@ -201,7 +204,7 @@ class Session:
         if fingerprint(self.data) != self.seed_hash:
             raise ValueError("Benchmark save copy failed verification")
 
-    def configure(self, env):
+    def configure(self, env, *, visuals=False):
         self.experiments = {k: env[k] for k in EXPERIMENTS if env.get(k) in ("0", "1")}
         if env.get("LARP_CARD_TIMES") not in (None, "", "0"):
             self.experiments["LARP_CARD_TIMES"] = "1"
@@ -212,6 +215,14 @@ class Session:
             action = "Record"
         else:
             env["LARP_MACOS_ROUTE_FILE"] = win_path(self.pad)
+            if visuals:
+                # GPU readbacks change the submission path. Keep screenshots in
+                # this replay's private folder and exclude its timings from A/B.
+                folder = self.run / "visuals"
+                folder.mkdir()
+                self.experiments["VODKA_BENCHMARK_VISUALS"] = "1"
+                env.update(LARP_CAPTURE=win_path(folder), LARP_CAPTURE_FULLRES="1",
+                           LARP_CAPTURE_WORLD="1", LARP_CAPTURE_WORLD_EVERY="150")
             action = "Replay"
         print(f"{action} • {self.route} • {self.seconds} seconds • separate save copy", flush=True)
 

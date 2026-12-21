@@ -247,6 +247,20 @@ suggest throttling. Temperature by itself cannot establish the cause.
 `LARP_CARD_TIMES=1 ./start-macos.sh --benchmark` collects a separate
 GPU profile for diagnosis. Leave that option off for FPS comparisons.
 
+Use `VODKA_BENCHMARK_VISUALS=1 ./start-macos.sh --benchmark` for a visual
+check. On replay it saves full-resolution PNGs under the run's private
+`visuals/` folder, including one every 150 frames in the world. These
+readbacks affect frame timing, so the report marks the run as standalone.
+Leave the switch unset for scored runs. Recording a route never enables
+screenshots through this option.
+
+To test the Metal shader experiment, build the current branch and set
+`LARP_MACOS_FAST_RCP=1` for a benchmark. It permits approximate reciprocals
+for eligible `1.0 / x` operations. Position, depth and special-value checks
+keep their strict arithmetic. Normal play ignores the benchmark override.
+Warm each shader cache separately and check water, reflections, foliage
+and fine edges before comparing frame times.
+
 #### Experiments for frame stalls and audio dropouts
 
 All options below default to off. Set one variable at a time in front of

@@ -14,6 +14,12 @@ mod pairs;
 mod link;
 pub(crate) use link::Kept;
 
+fn metal_reciprocals() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    super::host_metal()
+        && *REQUESTED.get_or_init(|| std::env::var("LARP_MACOS_FAST_RCP").as_deref() == Ok("1"))
+}
+
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).
 #[derive(Default)]
@@ -1077,6 +1083,11 @@ impl Module {
     /// Protect both the strict dataflow cone and local operations that can
     /// produce or consume non-finite values from `fast` and `FMad` contraction.
     pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        // Optimisation passes must still treat all divisions as strict.
+        self.fp_guards(false)
+    }
+
+    fn fp_guards(&self, allow_reciprocal: bool) -> Vec<bool> {
         // Cone split adapted from Arkenoz's vodka PR #1141 (1dad346e).
         // The walk uses the strict bit as its visited marker. Setting it for
         // local guards first would stop the walk before their operands.
@@ -1091,7 +1102,10 @@ impl Module {
                     continue;
                 }
                 strict[i as usize] = match &inst.op {
-                    Op::Bin(Bin::SDiv, _, _) => true,
+                    // The console reciprocal lowers to 1.0 / x. Relax only that
+                    // form at final emission, never an arbitrary quotient (the
+                    // intermediate reciprocal could overflow) or a cone member.
+                    Op::Bin(Bin::SDiv, a, _) => !allow_reciprocal || self.f32_value(*a) != Some(1.0),
                     Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b) => {
                         self.may_be_non_finite(*a, 2) || self.may_be_non_finite(*b, 2)
                     }
@@ -2277,7 +2291,7 @@ impl Module {
         w.exit();
 
         let strict_fp = if self.fast_fp {
-            self.strict_fp_insts()
+            self.fp_guards(metal_reciprocals())
         } else {
             Vec::new()
         };
@@ -2295,12 +2309,7 @@ impl Module {
                 };
                 match &inst.op {
                     Op::Bin(op, a, b) => {
-                        // Emit LLVM 3.7 `fast` (`0x1f`) on non-position/non-depth f32
-                        // arithmetic so NVIDIA's DXIL->SASS backend can emit 1-inst
-                        // `MUFU.RCP` for `1.0 / x` and fuse `FFMA`, while keeping the
-                        // entire `SV_Position` / `SV_Depth*` / clip / cull backward cone,
-                        // `isSpecialFloat` / `ord` / `uno` inputs, and `fsub -0.0, x`
-                        // sign-bit negations strictly IEEE-exact.
+                        // Keep position, depth, classification and sign-bit negation strict.
                         let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
                         if self.fast_fp
                             && !strict_fp[i as usize]
@@ -2308,7 +2317,11 @@ impl Module {
                             && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
                             && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
                         {
-                            w.record(2, &[rel(*a), rel(*b), op.code(), 0x1f]);
+                            // PengVIn found strict fdiv in hot Metal shaders. LLVM
+                            // 3.7 AllowReciprocal alone lets Metal select rcp
+                            // without assuming finite operands or ignoring signed zero.
+                            let flags = if *op == Bin::SDiv { 0x10 } else { 0x1f };
+                            w.record(2, &[rel(*a), rel(*b), op.code(), flags]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), op.code()]);
                         }
@@ -2577,6 +2590,28 @@ mod tests {
     }
 
     #[test]
+    fn strict_fp_metal_reciprocals_only_relax_unprotected_one_over_x() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let x = m.load(b, ptr);
+        let y = m.load(b, ptr);
+        let one = m.f32(1.0f32.to_bits());
+        let reciprocal = m.bin(b, Bin::SDiv, one, x);
+        let division = m.bin(b, Bin::SDiv, x, y);
+        let protected = m.bin(b, Bin::SDiv, one, y);
+        m.cmp(b, pred::ORD, protected, one);
+
+        let ordinary = m.strict_fp_insts();
+        let metal = m.fp_guards(true);
+        assert!(is_strict(&ordinary, reciprocal));
+        assert!(!is_strict(&metal, reciprocal));
+        assert!(is_strict(&metal, division));
+        assert!(is_strict(&metal, protected));
+    }
+
+    #[test]
     fn strict_fp_traces_denominator_through_division() {
         let mut m = Module::default();
         let b = m.new_block();
@@ -2623,6 +2658,7 @@ mod tests {
             assert!(is_strict(&strict, output));
             assert!(is_strict(&strict, denominator));
             assert!(is_strict(&strict, scale));
+            assert!(is_strict(&s.m.fp_guards(true), reciprocal));
 
             // Ordinary shading keeps the local guards without making their inputs strict.
             s.m.set_strict_outputs(vec![]);

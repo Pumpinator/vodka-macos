@@ -40,6 +40,7 @@ pub const LATER_SWITCHES: &[&str] = &[
     "LARP_SUN_TILE_PACK",
     "LARP_WATER_TAPS",
     "LARP_MACOS_NATIVE_F16",
+    "LARP_MACOS_FAST_RCP",
     // A raw RGB32 view needs matching byte loads, even in a warmed cache.
     "LARP_RGB32_RAW",
 ];

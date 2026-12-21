@@ -36,6 +36,28 @@ class Route(unittest.TestCase):
     def record(self):
         return b.Session(self.home, "van", "drive", 36)
 
+    def test_visuals_only_on_replay_and_never_eligible_for_timing(self):
+        session = self.record()
+        recording = {}
+        session.configure(recording, visuals=True)
+        self.assertNotIn("LARP_CAPTURE", recording)
+        session.reference = {"route": "drive"}
+        normal = {}
+        session.configure(normal)
+        self.assertNotIn("LARP_CAPTURE", normal)
+        replay = {"LARP_MACOS_FAST_RCP": "1"}
+        session.configure(replay, visuals=True)
+        folder = session.run / "visuals"
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(replay["LARP_CAPTURE"], b.win_path(folder))
+        self.assertEqual(replay["LARP_CAPTURE_FULLRES"], "1")
+        self.assertEqual(session.experiments["LARP_MACOS_FAST_RCP"], "1")
+        result = dict(start="2027-01-15T08:00:00Z", end="2027-01-15T08:00:06Z",
+                      comparable=True, reasons=[])
+        b.check_conditions(result, session.run / "game.host.jsonl", session.experiments)
+        self.assertFalse(result["comparable"])
+        self.assertIn("Diagnostic frame capture enabled", result["reasons"])
+
     def test_frame_export_and_host_evidence_only_during_drive(self):
         session = self.record()
         session.seconds = 6

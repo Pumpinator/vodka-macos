@@ -351,9 +351,11 @@ def main(argv=None):
             ):
                 env[key] = value
         if args.benchmark:
+            if os.environ.get("LARP_MACOS_FAST_RCP") == "1":
+                env["LARP_MACOS_FAST_RCP"] = "1"
             session = benchmark.Session(HOME, args.name or "default", args.record, args.seconds)
             data = session.data
-            session.configure(env)
+            session.configure(env, visuals=os.environ.get("VODKA_BENCHMARK_VISUALS") == "1")
         else:
             data = HOME/"data"
             data.mkdir(exist_ok=True)

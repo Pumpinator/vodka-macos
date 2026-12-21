@@ -350,6 +350,7 @@ use Class::*;
 // Count each declaration, including function-local caches and thread locals.
 // Classify by use, independently of whether a setting happens to be on today.
 const GLOBALS: &[(&str, &str, &str, Class)] = &[
+    ("emit/bitcode.rs", "metal_reciprocals", "REQUESTED", EnvCache("LARP_MACOS_FAST_RCP")),
     ("emit/bitcode/opt/metal_pages.rs", "enabled", "ON", EnvCache("LARP_MACOS_PAGE_READS")),
     ("emit/abi.rs", "unified", "ON", EnvCache("LARP_UNIFIED_ABI_PLANNER")),
     (
