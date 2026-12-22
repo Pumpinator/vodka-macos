@@ -598,6 +598,26 @@ picture is presented on that frame. Use
 saying the interpolator was created is insufficient to verify output.
 Check the generated present counter and the active generator.
 
+If the interpolator is created but evaluation repeatedly fails with
+`0xbad00000`, try `LARP_METALFX_FG_OUTPUT_REAL=1 ./start-macos.sh --play`.
+[PR #26](https://github.com/mathiash98/vodka-macos/pull/26) found that
+some Metal 3 configurations require a separate real output texture. It
+costs one additional full-resolution surface and is off by default.
+Leave it off if interpolation already works. Check the first accepted
+evaluation and the generated present count. A later GPU timeout requires
+separate investigation.
+
+To check both output maps using synthetic frames and a pixel readback, run
+
+```sh
+D3DM_MTL4=0 VODKA_TEST_NGX=1 tools/macos/test-wine.sh -p larp-gpu --lib -- dlssfg::metalfx_test --include-ignored --test-threads=1 --nocapture
+```
+
+`VODKA_TEST_NGX=1` places the NGX marker files beside the staged test
+executable. Set `WINE` to the CrossOver root that `setup.py` prepares under
+`~/.cache/vodka-macos/cx-*`. The CrossOver bundle's own root resolves its
+older D3DMetal, which has no enhanced barriers.
+
 The presenter retains the scene and HUD until the GPU finishes their copies.
 The first successful interpolation logs the backend and whether composition
 shared the interpolation command list. `LARP_MACOS_INLINE_FG=1` opts in to
