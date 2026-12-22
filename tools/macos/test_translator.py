@@ -350,6 +350,7 @@ class Comparison(unittest.TestCase):
                     self.assertIn("series-s", run.call_args.args[0])
                     preset = run.call_args.kwargs["env"]
                     self.assertNotIn("VODKA_PLAY_PRESET", preset)
+                    self.assertEqual(preset["LARP_FRAME_PACING"], "0")
                     self.assertNotIn("LARP_VSYNC", preset)
                     self.assertNotIn("LARP_NO_TEARING", preset)
                     for key, expected in dict(LARP_RT="hardware", LARP_FRAME_RATE="0", LARP_FRAME_GENERATION="off",
@@ -381,6 +382,7 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(x["VODKA_PROFILE"], "release")
                 self.assertEqual((Path(x["VODKA_COMPARE_BIN"])/"vodka.exe").read_bytes(), ec_host.read_bytes())
                 self.assertEqual(x["LARP_RT"], "hardware")
+                self.assertEqual(x["LARP_FRAME_PACING"], "0")
                 self.assertEqual(x["LARP_FRAME_RATE"], "30")
             history = self.root/"past session"/"pipelines"
             history.mkdir(parents=True)
@@ -440,6 +442,7 @@ class Comparison(unittest.TestCase):
                 for step in (warm, launch):
                     config = step.kwargs["env"]
                     self.assertEqual(config["VODKA_PLAY_PRESET"], "low-memory" if budget else "standard")
+                    self.assertNotIn("LARP_FRAME_PACING", config)
                     self.assertEqual(config["LARP_FRAME_GENERATION"], "off")
                     self.assertEqual(config["LARP_RESOLUTION"], size)
                     self.assertEqual(config["LARP_UPSCALER_SCALE"], scale)

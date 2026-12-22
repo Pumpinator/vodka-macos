@@ -97,6 +97,11 @@ frame generation off. Add `--1440p` for native 2304×1440 (16:10) or
 `--framegen` for MetalFX 2×. You can combine both options. The report
 counts real and generated frames separately.
 
+The default Series X benchmark keeps the 30 FPS limit and VSync.
+macOS benchmarks turn off **Smooth frame pacing** so the extra delay
+below the cap doesn’t affect scripted inputs. For regular play, you can
+change this under **F10 → Graphics → Smoothness and response**.
+
 For an **uncapped Series S** run, use
 `./start-macos.sh --benchmark --rush-hour --series-s`. This preset renders
 1280×720, upscales to 1920×1080 with MetalFX and keeps hardware RT on.

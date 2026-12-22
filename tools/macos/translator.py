@@ -473,6 +473,10 @@ def main(argv=None):
         if not args.benchmark and env.get("LARP_MACOS_NATIVE_F16") == "color":
             del env["LARP_MACOS_NATIVE_F16"]
         if args.benchmark:
+            # VODKA 0.9's adaptive flip hold adds a second delay below the
+            # preset cap on CrossArch. It can make Rush Hour miss timed inputs.
+            # Keep the title cap and VSync, and leave interactive F10 editable.
+            env["LARP_FRAME_PACING"] = "0"
             env.update(sampling)
             if profiles:
                 env["LARP_SHADER_PROFILES"] = profiles
