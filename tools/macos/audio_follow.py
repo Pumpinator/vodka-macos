@@ -43,7 +43,8 @@ def runtime(wine):
 
 
 def verify(driver):
-    subprocess.run(["/usr/bin/lipo", "-verify_arch", "arm64", driver], check=True)
+    # CLT lipo parses everything after -verify_arch as architecture names (#41).
+    subprocess.run(["/usr/bin/lipo", driver, "-verify_arch", "arm64"], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", driver], check=True)
 
 

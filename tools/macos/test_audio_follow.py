@@ -109,7 +109,7 @@ class AudioFollow(unittest.TestCase):
         audio.enable(self.env, self.home, Path("wine"))
         runtime.assert_called_once()
         arch, signature, launch = run.call_args_list
-        self.assertEqual(arch.args[0][1:], ["-verify_arch", "arm64", self.driver])
+        self.assertEqual(arch.args[0][1:], [self.driver, "-verify_arch", "arm64"])
         self.assertEqual(signature.args[0][1:], ["--verify", "--strict", self.driver])
         self.assertTrue(arch.kwargs["check"] and signature.kwargs["check"])
         self.assertIn("/v Audio /t REG_SZ /d vodkaaudio", launch.args[0][2])
