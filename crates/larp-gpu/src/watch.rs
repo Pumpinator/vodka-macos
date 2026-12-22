@@ -4309,6 +4309,16 @@ mod watch_tests {
         // A block written since is open again: found through the guards.
         // SAFETY: inside the mapped view; its guard is opened by the handler.
         unsafe { std::ptr::write_volatile((start + PAGE) as *mut u8, 1) };
+        // Wine leaves a freshly faulted block open for 20 ms. Exercise both
+        // states without racing the host clock or changing the runtime policy.
+        let middle = page + 1;
+        guards_mut().hot.insert(middle, std::time::Instant::now() + std::time::Duration::from_secs(60));
+        for _ in 0..2 {
+            out.fill(STALE);
+            let hot = writes_marked_into(start, end, true, None, &mut out).expect("hot view");
+            assert_eq!(out, [(page, now), (middle, hot), (page + 2, now)]);
+        }
+        guards_mut().hot.insert(middle, std::time::Instant::now());
         out.fill(STALE);
         let later = writes_marked_into(start, end, true, None, &mut out).expect("view");
         assert_eq!(out, [(page, now), (page + 1, later), (page + 2, now)]);
