@@ -13,7 +13,6 @@ const SOURCE: &str = r#"
 Texture2D<float4> panel : register(t0);
 SamplerState point_panel : register(s0);
 cbuffer Params : register(b0) {
-    int2 origin;
     float paper_white_nits;
     uint linear_output;
 };
@@ -33,6 +32,8 @@ float3 linear_to_pq(float3 nits) {
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
 float4 texel(Corner c) : SV_Target {
+    // D3DMetal can lose the panel RGB on Load. Sample the explicit RGBA8
+    // view at pixel centres. The viewport already positions the panel.
     float4 col = panel.SampleLevel(point_panel, c.uv, 0);
     // Convert straight display RGB, then premultiply in the target's space.
     float3 straight = saturate(col.rgb / max(col.a, 1e-4));
@@ -109,7 +110,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 4,
+                        Num32BitValues: 2,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -121,6 +122,7 @@ impl Pass {
             AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
             AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
             ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+            MaxAnisotropy: 1,
             MaxLOD: 0.0,
             ShaderRegister: 0,
             RegisterSpace: 0,
@@ -265,7 +267,7 @@ impl View<'_> {
     pub fn draw(&self, list: &ID3D12GraphicsCommandList, fit: Fit, size: (u32, u32), format: DXGI_FORMAT, white: f32) {
         let (x, y) = (fit.x, fit.y);
         let (w, h) = size;
-        let constants = [x, y, white.to_bits(), u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT)];
+        let constants = [white.to_bits(), u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT)];
         // SAFETY: begin bound the heap and target. The panel's texture is
         // shader-readable and the caller retains its view through retirement.
         unsafe {
