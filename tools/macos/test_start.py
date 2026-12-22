@@ -111,6 +111,15 @@ class Start(unittest.TestCase):
         self.assertEqual(self.invoke("--benchmark", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
         self.assertEqual(self.invoke("--benchmark", FAKE_VERSION="26.5").returncode, 1)
 
+    def test_play_display_overrides(self):
+        for series in ([], ["--series-x"]):
+            opts = self.options("--play", "--borderless", *series, "--fps", "40")
+            self.assertIn("--borderless", opts)
+            self.assertEqual(opts[opts.index("--fps") + 1], "40")
+            self.assertIn("--prewarm", opts)
+        for flags in (["--fps"], ["--fps", "55"], ["--fps", "30", "--check"], ["--probe", "--borderless"]):
+            self.assertEqual(self.invoke("--play", *flags).returncode, 2)
+
     def test_native_series_x_is_explicit(self):
         self.assertEqual(self.options("--play", "--series-x"), [
             "translator.py", "crossarch", "--thread-qos", "--output", "1080p", "--vsync",

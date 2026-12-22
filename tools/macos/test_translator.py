@@ -254,6 +254,10 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(x["LARP_DATA_DIR"], env["LARP_DATA_DIR"])
                     for key in ("LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_CACHED_DRAWS", "LARP_MACOS_NATIVE_PREWARM"):
                         self.assertEqual(x[key], "1")
+                t.main(["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play",
+                        "--fps", "40", "--borderless"])
+                changed = run.call_args.kwargs["env"]
+                self.assertEqual((changed["LARP_FRAME_RATE"], changed["LARP_DISPLAY_MODE"]), ("40", "borderless"))
                 series = ["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--1440p"]
                 with patch.dict(os.environ, LARP_THIN_THREADS="6", LARP_DSTORAGE_WORKERS="8", LARP_INFLATE="libdeflate",
                                 LARP_MACOS_RT_VERTEX_COPY="1", LARP_MACOS_RT_SPECIALIZE="1", LARP_MACOS_BARRIER_LOOKAHEAD="1",
@@ -434,6 +438,15 @@ class Comparison(unittest.TestCase):
             for extra in [[], ["--benchmark", "--seconds", "10"], ["--benchmark", "--record", "run"]]:
                 with self.assertRaises(SystemExit):
                     t.main([*args, *extra])
+            probe.assert_not_called()
+
+    def test_display_options_cannot_override_a_benchmark_or_comparison(self):
+        with patch("sys.stderr"), patch.object(t, "probe") as probe:
+            for flags in (["--fps", "40"], ["--borderless"]):
+                for mode in (["--run", "pair"], ["--play", "--benchmark", "--rush-hour",
+                                                   "--series-x", "--thread-qos", "--vsync", "--arm64ec"]):
+                    with self.assertRaises(SystemExit):
+                        t.main(["crossarch", "--output", "1080p", *mode, *flags])
             probe.assert_not_called()
 
     def test_series_x_options_do_not_change_ordinary_replays_or_series_s(self):

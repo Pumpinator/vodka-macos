@@ -33,6 +33,7 @@ CrossArch play options
   --play [--series-x] [--4k | --selective | --no-vsync] [--no-arm64ec]
   --play --series-x [--1440p] [--framegen]
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
+  --play [--fps 20|30|40|60] [--borderless]   Override the cap or start in borderless fullscreen
   --play --check | --play --probe
 Benchmark options
   --benchmark [--name NAME] [--record drive|run [--seconds 10-600]]
@@ -120,6 +121,8 @@ if [ "${1:-}" = --play ]; then
     output=1080p
     sync=--vsync
     mode=--play
+    fps=
+    borderless=
     option=
     native=
     series=
@@ -147,6 +150,18 @@ if [ "${1:-}" = --play ]; then
                 fi
                 shift 2
                 continue ;;
+            --fps)
+                [ "$#" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+                case "$2" in
+                    20|30|40|60) fps=$2 ;;
+                    *) echo "Use --fps 20, 30, 40 or 60" >&2; exit 2 ;;
+                esac
+                shift 2
+                continue ;;
+            --borderless)
+                borderless=--borderless
+                shift
+                continue ;;
         esac
         if [ -n "$option" ]; then echo "Choose one of --4k, --selective, --no-vsync, --check or --probe." >&2; exit 2; fi
         option=$1
@@ -159,6 +174,10 @@ if [ "${1:-}" = --play ]; then
         esac
         shift
     done
+    if [ -n "$fps$borderless" ] && [ "$mode" != --play ]; then
+        echo "Omit --fps and --borderless for a check or probe." >&2
+        exit 2
+    fi
     if [ -n "$wide$framegen" ] && [ -z "$series" ]; then
         echo "--1440p and --framegen require --play --series-x or --benchmark --rush-hour." >&2
         exit 2
@@ -189,10 +208,12 @@ if [ "${1:-}" = --play ]; then
             frames="no generated frames"
             if [ -n "$wide" ]; then size=2304x1440; fi
             if [ -n "$framegen" ]; then frames="MetalFX 2x requested"; fi
-            echo "Series X • CrossArch${native:+ + ARM64EC} • native $size • hardware RT • 30 FPS cap • $frames"
+            echo "Series X • CrossArch${native:+ + ARM64EC} • native $size • hardware RT • ${fps:-30} FPS cap • $frames"
         else
             echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
         fi
+        if [ -n "$fps" ]; then set -- "$@" --fps "$fps"; fi
+        if [ -n "$borderless" ]; then set -- "$@" --borderless; fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"
         if [ "$output" = 1080p ]; then
             if [ "$option" != --selective ]; then set -- "$@" --prewarm; fi

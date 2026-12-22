@@ -215,6 +215,10 @@ def main(argv=None):
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
     parser.add_argument("--arm64ec", action="store_true",
                         help="use the native host and DLL for play, or compare the DLL on the shared x64 host with --run")
+    parser.add_argument("--fps", choices=("20", "30", "40", "60"),
+                        help="game frame-rate cap for --play (default 30)")
+    parser.add_argument("--borderless", action="store_true",
+                        help="start the --play window borderless fullscreen instead of windowed")
     parser.add_argument("--prewarm", action="store_true",
                         help="with --play, prepare all shaders first and preload all pipelines during startup")
     parser.add_argument("--draw-history", type=Path, metavar="DIR",
@@ -231,6 +235,8 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--name", help="Local benchmark name")
     args = parser.parse_args(argv)
+    if (args.fps or args.borderless) and (not args.play or args.benchmark):
+        parser.error("--fps and --borderless are only available for normal play")
     if args.series_s and (not args.benchmark or not args.rush_hour or args.series_x or args.vsync
                           or args.output != "1080p" or args.framegen or args.native_1440):
         parser.error("Use ./start-macos.sh --benchmark --rush-hour --series-s without --framegen or --1440p")
@@ -359,6 +365,10 @@ def main(argv=None):
                          LARP_FRAME_RATE="0", LARP_RT="hardware")
     if args.vsync and not args.no_vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
+    if args.fps:
+        overrides["LARP_FRAME_RATE"] = args.fps
+    if args.borderless:
+        overrides["LARP_DISPLAY_MODE"] = "borderless"
     if launch:
         if native_host:
             overrides["VODKA_PROFILE"] = "release"
