@@ -480,8 +480,8 @@ revision `2f65640`.
 ./start-macos.sh --play
 ```
 
-Open **F10 → Picture → Upscaler**, press Enter, choose **MetalFX** or
-**FSR 4** with the arrows, then press Enter again. Restart VODKA to apply.
+Open **F10 → Graphics → Upscaler** and use the left and right arrows to
+choose **MetalFX** or **FSR 4**. Restart VODKA to apply.
 FSR 4 uses the Full Reduced Grid profile. Frame generation remains MetalFX 2×.
 Both upscalers use the same NGX interface, so low-level logs can still mention
 DLSS. The menu saves `macos_upscaler = fsr4` or `default` in the title's
@@ -1060,7 +1060,7 @@ sustained performance in other locations.
 
 The title's output can be larger than the display: with
 `LARP_RESOLUTION=2560x1440` and borderless fullscreen the picture is
-downsampled to a 1080p display. The `scene_scale` option (F10 Picture page,
+downsampled to a 1080p display. The `scene_scale` option (F10 Advanced tab,
 `LARP_SCENE_SCALE`, or the settings file) sets the size the scene is drawn at
 before the title's own temporal AA, as a part of the output (stock 2/3). It
 needs no upscaler, is off by default and only patches the known title build.

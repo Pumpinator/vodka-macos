@@ -109,6 +109,9 @@ body:
     attributes:
       label: Logs (required)
       description: |
+        **Before attaching logs, review a copy and redact usernames, personal paths and other identifying details.**
+        Keep the error messages and timestamps. Do not attach saves, game files, caches or unredacted crash dumps.
+
         **Drag and drop the files into this box** (zip them if GitHub refuses a file):
         - On macOS, attach the latest `play-*.log` from the path printed by CrossArch. For a freeze, the last minute is useful even when there is no crash file. Redact private paths and never upload saves or game files.
         - Windows: `launcher.log` from **Console → Open Logs Folder**

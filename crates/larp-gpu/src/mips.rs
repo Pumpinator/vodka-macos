@@ -155,7 +155,7 @@
 //! slots, their holds and lingers) is the registry's, by handle.
 //!
 //! **The limit.** The kept textures are a cache of the card's budget
-//! (`crate::cardmem`): they may hold what the target leaves. While the
+//! (`crate::cardmem`): they use the base target, without FG burst room. While the
 //! card's use is far under the target nothing is dropped, and the host
 //! textures' heaps grow as they fill (`crate::texheap`). Near it they stop
 //! growing, and the kept side is dropped least recently kept first until
@@ -165,16 +165,16 @@
 //! reserve, which the next textures take. With the use past the target
 //! from other pools that asks for more free space than the reserve, down
 //! to nothing kept: a heap all of whose textures went is given back to the
-//! system by the allocator. The measure is the heaps' free space and not
-//! the system's figure alone, because a dropped texture's piece goes back
+//! system by the allocator. By default all cards credit free space in
+//! partly occupied heaps because a dropped texture's piece goes back
 //! to its heap and the heap stays while a texture is in it: the memory in
 //! use does not fall at once, and dropping while it is above a limit
 //! emptied the store (in a driven run with a limit of 15 GB, 3.4 GB of kept
 //! textures went in six seconds with the use unchanged, and nothing was
-//! kept after). Looked
-//! at once a frame, where a texture is kept or a submission is sent
-//! ([`submission`]); the bytes dropped count as free until their textures
-//! can have gone. Nothing a user holds is dropped. The title's pool count never holds a kept texture: the release
+//! kept after). Looked at where a texture is kept or a submission is sent
+//! ([`submission`]), once a frame and again when the shared card sample
+//! changed within a long one. The bytes dropped count as free until their
+//! textures can have gone. Nothing a user holds is dropped. The title's pool count never holds a kept texture: the release
 //! counts as before.
 //!
 //! **Loaded handles.** A third kind beside the two above: a loaded
@@ -374,8 +374,8 @@ struct Change {
     /// allocation can retain one outstanding unit until publication.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// One mask per slice, with a bit set for each detiled mip level.
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -827,7 +827,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -970,11 +970,46 @@ fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: usize) -
     c.new
 }
 
+// Layouts have at most 16 mip levels. Keep a mask of completed title
+// levels per slice, with up to four slices inline. A volume uses slice 0.
+type PieceMasks = smallvec::SmallVec<[u16; 4]>;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else {
+            continue;
+        };
+        let slice = slice as usize;
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+// The title can request a range extending past the layout. In particular,
+// an exclusive end of 16 must include the top bit without wrapping to 0.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected - present
+}
+
 fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>) {
-    c.done.extend(pieces);
-    if new.1 > c.new.1 && (new.0..new.1).all(|level| {
-        (0..slices).all(|slice| c.done.contains(&(level, slice)))
-    }) {
+    // Only a slice belonging to this layout can grow the masks or
+    // satisfy the requested-level test at publication.
+    mark_pieces(&mut c.done, pieces.into_iter().filter(|&(_, slice)| slice < slices));
+    if new.1 > c.new.1 && missing_in_range(&c.done, new, slices) == 0 {
         c.new = new;
     }
 }
@@ -1247,20 +1282,9 @@ pub fn destination(at: usize, len: usize) -> Destination {
     if BUFFERS.load(Relaxed) == 0 {
         return Destination::Title;
     }
-    let end = at.saturating_add(len);
-    let found = with_mips_read(|m| {
-        let Some(m) = m else {
-            return Some(Destination::Title);
-        };
-        let before = m.buffers.range(..=at).next_back().filter(|&(&a, b)| a + b.memory.len > at);
-        let after = m.buffers.range(at..end).next().filter(|&(&a, _)| a > at);
-        match (before, after) {
-            (Some((&a, b)), None) if end <= a + b.memory.len => {
-                Some(Destination::Buffer(Hold { memory: b.memory.clone(), from: at - a, len }))
-            }
-            (None, None) => Some(Destination::Title),
-            _ => None,
-        }
+    let found = with_mips_read(|m| match m {
+        Some(m) => destination_in(&m.buffers, at, len),
+        None => Some(Destination::Title),
     });
     found.unwrap_or_else(|| {
         premise(OUTSIDE, || format!("a read into {at:#x}+{len:#x} runs past a mip handle's buffer"));
@@ -1268,10 +1292,77 @@ pub fn destination(at: usize, len: usize) -> Destination {
     })
 }
 
+// Live allocations are disjoint. The last one starting within or before
+// the request either contains it, crosses it, or ends before it. A zero
+// length request still asks which allocation holds its starting address.
+fn destination_in(buffers: &BTreeMap<usize, Buffer>, at: usize, len: usize) -> Option<Destination> {
+    let end = at.saturating_add(len);
+    let last = end.saturating_sub(1).max(at);
+    let Some((&base, b)) = buffers.range(..=last).next_back() else {
+        return Some(Destination::Title);
+    };
+    if base > at {
+        return None;
+    }
+    let limit = base + b.memory.len;
+    if at >= limit {
+        return Some(Destination::Title);
+    }
+    (end <= limit).then(|| Destination::Buffer(Hold { memory: b.memory.clone(), from: at - base, len }))
+}
+
+#[test]
+fn destination_checks_both_edges_and_holds_only_the_containing_allocation() {
+    let buffer = || Buffer {
+        handle: 0, change: None, offset: 0, memory: Memory::zeroed(32),
+        landed: BTreeMap::new(), covered: 0, failed: false, check: None,
+    };
+    let buffers = BTreeMap::from([(32, buffer()), (96, buffer())]);
+    for (at, len) in [(0, 32), (64, 32), (128, 1), (usize::MAX, 4)] {
+        assert!(matches!(destination_in(&buffers, at, len), Some(Destination::Title)));
+    }
+    for (at, len) in [(31, 2), (63, 2), (32, 65), (0, 128), (95, 1 + 32)] {
+        assert!(destination_in(&buffers, at, len).is_none());
+    }
+    for (at, len) in [(96, 32), (105, 0), (127, 1)] {
+        let Some(Destination::Buffer(hold)) = destination_in(&buffers, at, len) else { panic!("expected buffer") };
+        assert!(Arc::ptr_eq(&hold.memory, &buffers[&96].memory));
+        assert_eq!((hold.from, hold.len), (at - 96, len));
+    }
+}
+
+/// An entire read completes the buffer immediately. It needs no range
+/// node, even if an earlier partial read must be reported as an overlap.
+fn cover_read(landed: &mut BTreeMap<usize, usize>, covered: usize, size: usize, from: usize, to: usize) -> (usize, bool) {
+    if from == 0 && to == size {
+        return (size - covered, covered != 0);
+    }
+    cover(landed, from, to)
+}
+
+#[test]
+fn read_coverage_counts_whole_sequential_and_overlapping_requests_once() {
+    let mut ranges = BTreeMap::new();
+    assert_eq!(cover_read(&mut ranges, 0, 256, 0, 256), (256, false));
+    assert!(ranges.is_empty());
+    assert_eq!(cover_read(&mut ranges, 0, 256, 64, 96), (32, false));
+    assert_eq!(cover_read(&mut ranges, 32, 256, 96, 128), (32, false));
+    assert_eq!(ranges, BTreeMap::from([(64, 128)]));
+    assert_eq!(cover_read(&mut ranges, 64, 256, 32, 96), (32, true));
+    assert_eq!(cover_read(&mut ranges, 96, 256, 0, 256), (160, true));
+}
+
 /// Adds `[from, to)` to `landed` (a buffer's pieces landed: disjoint ranges,
 /// start to end), joined with those it meets or touches: the bytes it adds
 /// to those covered, and whether it meets bytes already landed.
 fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize, bool) {
+    // Sequential requests usually extend the last run in place.
+    if let Some(mut last) = landed.last_entry()
+        && *last.get() == from
+    {
+        *last.get_mut() = to;
+        return (to - from, false);
+    }
     let joined: Vec<(usize, usize)> =
         landed.range(..=to).rev().take_while(|&(_, &end)| end >= from).map(|(&s, &e)| (s, e)).collect();
     let (mut start, mut end, mut before, mut twice) = (from, to, 0, false);
@@ -1311,12 +1402,13 @@ pub fn landed(into: Destination, ok: bool) {
         // byte of it had landed before, all this request's among them.
         let start = hold.memory.at as usize;
         let (from, len) = (hold.from, hold.len);
-        let Some(b) = m.buffers.get_mut(&start) else {
+        let std::collections::btree_map::Entry::Occupied(mut entry) = m.buffers.entry(start) else {
             premise(OUTSIDE, || {
                 format!("a request of {len:#x} bytes at {from:#x} of a buffer at {start:#x} landed after all its bytes had")
             });
             return None;
         };
+        let b = entry.get_mut();
         let size = b.memory.len;
         if from + len > size {
             // (Not by `destination`, which refuses it: its bytes are not
@@ -1327,7 +1419,7 @@ pub fn landed(into: Destination, ok: bool) {
             });
             return None;
         }
-        let (added, twice) = cover(&mut b.landed, from, from + len);
+        let (added, twice) = cover_read(&mut b.landed, b.covered, size, from, from + len);
         b.covered += added;
         b.failed |= !ok;
         if twice {
@@ -1342,7 +1434,7 @@ pub fn landed(into: Destination, ok: bool) {
         if b.covered < size {
             return None;
         }
-        let mut b = m.buffers.remove(&start)?;
+        let mut b = entry.remove();
         BUFFERS.fetch_sub(1, Relaxed);
         let handle = b.handle;
         if b.failed {
@@ -2383,7 +2475,8 @@ fn advance_until(
                 && shown.is_none_or(|base| base > c.new.1);
             // A widened recovery read can supply extra retained pieces
             // while failing to detile any of the requested new levels.
-            let no_new = !drop_only && !c.done.iter().any(|&(level, _)| (c.new.0..c.new.1).contains(&level));
+            let requested = level_mask(c.new);
+            let no_new = !drop_only && !c.done.iter().any(|bits| bits & requested != 0);
             if gap || (drop_only && shown == Some(c.first)) || no_new {
                 r.changes.pop_front();
                 continue;
@@ -2416,14 +2509,11 @@ fn advance_until(
     None
 }
 
-fn missing_pieces(shape: &Shape, new: (u32, u32), done: &BTreeSet<(u32, u32)>) -> usize {
+fn missing_pieces(shape: &Shape, new: (u32, u32), done: &[u16]) -> usize {
     let layout = shape.layout();
     let volume = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
     let slices = if volume { 1 } else { layout.slices };
-    (new.0..new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !done.contains(p))
-        .count()
+    missing_in_range(done, (new.0, new.1.min(layout.desc.mips)), slices)
 }
 
 fn retained_levels(first: u32, end: u32, new: (u32, u32)) -> std::iter::Peekable<impl Iterator<Item = u32>> {
@@ -2628,8 +2718,8 @@ struct Store {
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
-    /// The frame of the last look at the card's memory ([`Store::trim`]).
-    looked: Option<u64>,
+    /// The frame and the shared card sample [`Store::trim`] last went by.
+    looked: Option<(u64, u64)>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
 }
@@ -2739,40 +2829,60 @@ impl Store {
     /// textures' heaps have the free space the card's budget asks for
     /// (module comment, "The limit"; the bytes dropped whose textures may
     /// not have gone yet count as free). With no budget reported, nothing
-    /// is kept. The card is queried once a frame. The ceiling is enforced
-    /// at every keep because a frame can release tens of textures.
+    /// is kept. The limit holds until the frame or the shared card sample
+    /// changes. It is enforced at every keep because a frame can release
+    /// tens of textures.
     fn trim(&mut self) {
         if self.kept.is_empty() {
             return;
         }
-        let frame = crate::frame::current();
-        if self.looked == Some(frame) {
+        self.trim_at(crate::frame::current(), crate::cardmem::sample_id(), crate::cardmem::sampled_figures);
+    }
+
+    /// [`Store::trim`] at `frame`, with `sample` the shared look's id now.
+    /// `read` gives the figures and the id they were taken under, which may
+    /// be newer than `sample`.
+    fn trim_at(
+        &mut self,
+        frame: u64,
+        sample: u64,
+        read: impl FnOnce() -> (u64, Option<crate::cardmem::Figures>),
+    ) {
+        if self.looked == Some((frame, sample)) {
             self.trim_to_limit(frame);
             return;
         }
-        self.looked = Some(frame);
+        let (sample, figures) = read();
+        self.looked = Some((frame, sample));
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
-        let Some(f) = crate::cardmem::figures() else {
+        let Some((limit, asked)) = kept_budget(figures, kept_cap()) else {
             premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
             self.limit = 0;
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = limit;
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
-        let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
-        if asked == 0 {
+        if going >= asked || self.kept.is_empty() {
             return;
         }
-        // Committed CrossArch textures have no reusable heap slack. They
-        // still need eviction under pressure, crediting pending releases.
-        let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
-        let mut free = heaps.saturating_sub(taken) + going;
-        while free < asked {
+        static CREDIT: OnceLock<Option<String>> = OnceLock::new();
+        let setting = CREDIT.get_or_init(|| std::env::var("LARP_KEPT_HOLES_CREDIT").ok());
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let holes = if credits_holes(dedicated, setting.as_deref()) {
+            // Committed CrossArch textures have no pool slack. Still evict
+            // under pressure and credit pending releases in kept_deficit.
+            let [heaps, taken] = crate::texheap::bytes().unwrap_or_default();
+            heaps.saturating_sub(taken)
+        } else {
+            0
+        };
+        let mut short = kept_deficit(asked, going, holes);
+        while short > 0 {
             let Some(bytes) = self.drop_oldest(frame) else { break };
-            free += bytes;
+            short = short.saturating_sub(bytes);
         }
     }
 
@@ -2826,20 +2936,46 @@ impl Store {
     }
 }
 
+/// Keep legacy hole credit on by default on all cards; disabling it on 8 GB
+/// cards drained the kept-mip cache and regressed nine1nine-night (-4% FPS,
+/// 3x more hitches). `LARP_KEPT_HOLES_CREDIT=0` opts into stricter trimming
+/// adapted from larp-more-better v0.7.0 via recompdev/tequila f4227ff
+/// (GPL-3.0-or-later).
+fn credits_holes(_dedicated: u64, setting: Option<&str>) -> bool {
+    match setting.map(str::trim) {
+        Some("0") => false,
+        _ => true,
+    }
+}
+
+fn kept_deficit(asked: u64, going: u64, holes: u64) -> u64 {
+    asked.saturating_sub(going).saturating_sub(holes)
+}
+
+/// The kept-side ceiling and the free space to leave in the heaps; `None`
+/// without a usable budget, whatever the launch limit.
+fn kept_budget(figures: Option<crate::cardmem::Figures>, cap: Option<u64>) -> Option<(u64, u64)> {
+    let f = crate::cardmem::pressure_figures(figures)?;
+    // The heaps already leave room for incoming textures. Charging FG burst
+    // room here too drains reusable mips before the ordinary margin (#4993).
+    let target = f.base_target();
+    let asked = f.used.saturating_add(f.reserve()).saturating_sub(target);
+    Some((kept_limit(target, cap), asked))
+}
+
 /// An explicit launch limit takes precedence over the target-based ceiling.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
     cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
-fn kept_cap() -> Option<u64> {
+pub(crate) fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        std::env::var("LARP_KEPT_MIPS_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .and_then(|mb| mb.checked_shl(20))
-    })
+    *CAP.get_or_init(|| std::env::var("LARP_KEPT_MIPS_MB").ok().and_then(|v| parse_kept_cap(&v)))
+}
+
+fn parse_kept_cap(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok()?.checked_mul(1 << 20)
 }
 
 /// The bytes of the kept textures (`crate::hostmem`'s line), read lock-free.
@@ -4509,13 +4645,13 @@ pub(crate) fn line(frames: f64) {
                         "; the host textures' heaps: {} MB, {} MB of them free ({} MB asked free by the budget now)",
                         heaps >> 20,
                         heaps.saturating_sub(taken) >> 20,
-                        (f.used + f.reserve()).saturating_sub(f.target()) >> 20
+                        kept_budget(Some(f), None).map_or(0, |(_, asked)| asked >> 20)
                     )
                 });
                 format!(
                     "{} MB in use against a target of {} MB (a budget of {} MB, the reserve {} MB){heaps}",
                     f.used >> 20,
-                    f.target() >> 20,
+                    f.base_target() >> 20,
                     f.budget >> 20,
                     f.reserve() >> 20
                 )
@@ -5110,8 +5246,150 @@ mod row_tests {
 
 #[cfg(test)]
 mod kept_limit_tests {
-    use super::{AtomicU64, CompactionMode, Mips, Relaxed, RwLock, compaction_mode, compaction_pressure, kept_limit, try_trim};
-    use crate::cardmem::{Figures, compaction_threshold_for};
+    use super::{
+        AtomicU64, CompactionMode, Mips, Relaxed, RwLock, compaction_mode, compaction_pressure, credits_holes,
+        kept_budget, kept_cap, kept_deficit, kept_limit, try_trim,
+    };
+    use crate::cardmem::{Figures, TEST_GENERATED_EACH, compaction_threshold_for};
+
+    /// Seeds a kept texture without a device: the tested path only reads the
+    /// store's byte count and the hosted reference.
+    fn keep(store: &mut super::Store, tick: u64, bytes: u64) {
+        let name = super::Name { path: 1, index: tick as u32, first: 0 };
+        store.by_name.insert(name, super::Stored {
+            hosted: super::Hosted::for_compaction_test(1),
+            key: [0; 14],
+            users: 0,
+            since: tick,
+            bytes,
+            hashes: None,
+        });
+        store.kept.insert(tick, name);
+        store.kept_bytes += bytes;
+    }
+
+    #[test]
+    fn fg_burst_room_does_not_drain_kept_mips_on_an_eight_gb_card() {
+        // #4993: 3x generation reserves 448 MiB beyond the ordinary margin.
+        let budget = 7190 << 20;
+        let f = Figures { budget, system: budget, used: 6398 << 20 };
+        let base = budget - budget / 32;
+        TEST_GENERATED_EACH.set(Some(2));
+        let target = f.target();
+        let default = kept_budget(Some(f), None);
+        let capped = kept_budget(Some(f), Some(512 << 20));
+        let in_reserve = kept_budget(Some(Figures { used: base, ..f }), None);
+        TEST_GENERATED_EACH.set(None);
+
+        assert_eq!((base >> 20, target >> 20), (6965, 6517));
+        assert_eq!((f.used + f.reserve() - target) >> 20, 330);
+        assert_eq!(default, Some((base / 24, 0)));
+        assert_eq!(capped, Some((512 << 20, 0)));
+        // At the base target, existing heap holes covering the reserve suffice.
+        let (_, asked) = in_reserve.unwrap();
+        assert_eq!(kept_deficit(asked, 0, f.reserve()), 0);
+    }
+
+    #[test]
+    fn fg_kept_mips_still_make_room_inside_the_margin_and_at_budget() {
+        let budget = 7190 << 20;
+        let base = budget - budget / 32;
+        for used in [base + 1, budget, budget + 1] {
+            let f = Figures { budget, system: 8 << 30, used };
+            TEST_GENERATED_EACH.set(Some(2));
+            let result = kept_budget(Some(f), None);
+            TEST_GENERATED_EACH.set(None);
+            let (limit, asked) = result.unwrap();
+            assert_eq!(asked, f.reserve() + (used - base));
+            assert!(kept_deficit(asked, 0, 0) >= limit);
+        }
+    }
+
+    #[test]
+    fn kept_budget_without_fg_matches_the_original_limit_and_reserve() {
+        let budget = 7190 << 20;
+        let f = Figures { budget, system: budget, used: 0 };
+        let start = f.target() - f.reserve();
+        for used in [0, start, start + 1, f.target(), budget, budget + 1, u64::MAX] {
+            for cap in [None, Some(0), Some(512 << 20)] {
+                let asked = used.saturating_add(f.reserve()).saturating_sub(f.target());
+                let result = kept_budget(Some(Figures { used, ..f }), cap);
+                assert_eq!(result, Some((kept_limit(f.target(), cap), asked)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_card_budget_is_missing_even_with_a_kept_limit() {
+        let invalid = Figures { budget: 0, system: 0, used: 4 << 30 };
+        for cap in [None, Some(1024 << 20)] {
+            assert_eq!(kept_budget(None, cap), None);
+            assert_eq!(kept_budget(Some(invalid), cap), None);
+        }
+        // A real budget below the margin still has a valid (zero) target.
+        let small = Figures { budget: 128 << 20, system: 8 << 30, used: 64 << 20 };
+        assert_eq!(kept_budget(Some(small), None), Some((128 << 20, 320 << 20)));
+        assert_eq!(kept_budget(Some(small), Some(0)), Some((0, 320 << 20)));
+    }
+
+    #[test]
+    fn a_zero_budget_drops_kept_textures_and_enforces_zero_on_later_releases() {
+        let mut store = super::Store::default();
+        let bytes = 1 << 20;
+        keep(&mut store, 1, bytes);
+        store.limit = 2 * bytes;
+        store.trim_at(10, 1, || (1, Some(Figures { budget: 0, system: 0, used: 4 << 30 })));
+        assert_eq!(store.limit, 0);
+        assert!(store.kept.is_empty() && store.by_name.is_empty());
+        keep(&mut store, 2, bytes);
+        store.trim_at(10, 1, || panic!("must reuse this sample's zero limit"));
+        assert!(store.kept.is_empty() && store.by_name.is_empty());
+        assert_eq!(store.kept_bytes, 0);
+        assert_eq!(store.going.iter().map(|g| g.2).sum::<u64>(), 2 * bytes);
+    }
+
+    #[test]
+    fn a_new_card_sample_rechecks_the_kept_limit_during_a_long_frame() {
+        let mut store = super::Store::default();
+        let card = |budget| Figures { budget, system: budget, used: 0 };
+        let limit = |budget| kept_limit(card(budget).base_target(), kept_cap());
+
+        // Reading the card can itself refresh the sample.
+        store.trim_at(10, 1, || (2, Some(card(16 << 30))));
+        assert_eq!(store.looked, Some((10, 2)));
+        assert_eq!(store.limit, limit(16 << 30));
+        store.trim_at(10, 2, || panic!("the same sample should reuse the limit"));
+        store.trim_at(10, 3, || (3, Some(card(3 << 30))));
+        assert_eq!(store.looked, Some((10, 3)));
+        assert_eq!(store.limit, limit(3 << 30));
+        // A zero budget and a recovery, still in the same frame.
+        store.trim_at(10, 4, || (4, Some(card(0))));
+        assert_eq!(store.limit, 0);
+        store.trim_at(10, 5, || (5, Some(card(16 << 30))));
+        assert_eq!(store.limit, limit(16 << 30));
+        // A new frame looks again even with the sample unchanged.
+        store.trim_at(11, 5, || (6, Some(card(3 << 30))));
+        assert_eq!(store.looked, Some((11, 6)));
+        assert_eq!(store.limit, limit(3 << 30));
+    }
+
+    #[test]
+    fn a_refreshed_missing_budget_evicts_kept_textures_in_the_same_frame() {
+        for lost in [None, Some(Figures { budget: 0, system: 0, used: 0 })] {
+            let mut store = super::Store::default();
+            let bytes = 1 << 20;
+            keep(&mut store, 1, bytes);
+            store.looked = Some((10, 1));
+            store.limit = 2 * bytes;
+            store.trim_at(10, 1, || panic!("sample unchanged"));
+            assert_eq!(store.kept_bytes, bytes);
+            store.trim_at(10, 2, || (2, lost));
+            assert_eq!(store.limit, 0);
+            assert!(store.kept.is_empty() && store.by_name.is_empty());
+            assert_eq!(store.kept_bytes, 0);
+            assert_eq!(store.going.back().unwrap().2, bytes);
+        }
+    }
 
     #[test]
     fn contended_trim_leaves_the_frame_available_for_a_split_submission() {
@@ -5183,6 +5461,38 @@ mod kept_limit_tests {
         let over = scan(f.target() + 1, false).unwrap();
         assert!(over);
         assert!(crate::texheap::compaction_wanted(40 * B, 37 * B, B, over));
+    }
+
+    #[test]
+    fn kept_deficit_saturates_and_counts_retiring_bytes_on_all_cards() {
+        assert_eq!(kept_deficit(64, 0, 0), 64);
+        assert_eq!(kept_deficit(64, 16, 0), 48);
+        assert_eq!(kept_deficit(64, 16, 48), 0);
+        assert_eq!(kept_deficit(64, u64::MAX, 1), 0);
+    }
+
+    #[test]
+    fn kept_holes_credit_follows_physical_vram_and_explicit_overrides() {
+        let threshold = 15 << 30;
+        for size in [0, 8 << 30, 12 << 30, threshold - 1, threshold, 16 << 30] {
+            assert!(credits_holes(size, None));
+            assert!(credits_holes(size, Some("auto")));
+            assert!(credits_holes(size, Some(" 1 ")));
+            assert!(!credits_holes(size, Some("0")));
+        }
+    }
+
+    #[test]
+    fn overflowing_mib_caps_use_auto_instead_of_wrapping_to_small_limits() {
+        let max = u64::MAX >> 20;
+        assert_eq!(super::parse_kept_cap("0"), Some(0));
+        assert_eq!(super::parse_kept_cap(" 512 "), Some(512 << 20));
+        assert_eq!(super::parse_kept_cap(&max.to_string()), Some(max << 20));
+        for mib in [max + 1, max + 2, u64::MAX] {
+            let cap = super::parse_kept_cap(&mib.to_string());
+            assert_eq!(cap, None);
+            assert_eq!(kept_limit(12 << 30, cap), 512 << 20);
+        }
     }
 
     #[test]

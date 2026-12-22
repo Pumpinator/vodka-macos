@@ -1,4 +1,18 @@
-.globl larp_light_at_3f
+    .globl larp_light_vp
+larp_light_vp:
+    push rcx
+    sub rsp, 0x20
+    call {on_vp}
+    add rsp, 0x20
+    pop rcx
+    test rax, rax
+    jz 1f
+    mov rcx, rax
+    mov [rsp + 0xa0], rax
+1:
+    jmp qword ptr [rip + {set_vp_target}]
+
+    .globl larp_light_at_3f
 larp_light_at_3f:
     push rcx
     push rdx
@@ -10,6 +24,7 @@ larp_light_at_3f:
     movups [rsp + 0x40], xmm2
     movups [rsp + 0x50], xmm3
     mov rcx, rbx
+    mov [rsp + 0x60], rdi
     lea rdx, [rsp + 0x60]
     call {on_3f}
     movups xmm0, [rsp + 0x20]

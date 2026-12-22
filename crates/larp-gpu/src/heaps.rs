@@ -242,25 +242,45 @@ impl<H> Heap<H> {
         self.empty_since = None;
     }
 
-    fn give_back(&mut self, mut at: u64, mut len: u64) {
+    fn give_back(&mut self, at: u64, mut len: u64) {
         self.free_bytes += len;
-        if let Some((&before, &n)) = self.free.range(..at).next_back()
-            && before + n == at
+        // Remove the right neighbour once, then extend the left one in place.
+        if let Some(right) = self.free.remove(&(at + len)) {
+            len += right;
+        }
+        if let Some((&left, width)) = self.free.range_mut(..at).next_back()
+            && left + *width == at
         {
-            self.free.remove(&before);
-            at = before;
-            len += n;
+            *width += len;
+        } else {
+            self.free.insert(at, len);
         }
-        if let Some(&n) = self.free.get(&(at + len)) {
-            self.free.remove(&(at + len));
-            len += n;
-        }
-        self.free.insert(at, len);
     }
 
     fn empty(&self) -> bool {
         self.free_bytes == self.size
     }
+}
+
+// Prefer the fullest heap that fits, retaining the first on ties. Once
+// a candidate fits, skip free-list scans that cannot improve on it.
+fn fullest_fit<H>(heaps: &[Option<Heap<H>>], len: u64) -> Option<(usize, u64, u64)> {
+    let mut best = None;
+    let mut least_free = u64::MAX;
+    for (i, heap) in heaps.iter().enumerate() {
+        let Some(h) = heap else { continue };
+        if best.is_some() && h.free_bytes >= least_free {
+            continue;
+        }
+        if let Some((at, n)) = h.first_fit(len) {
+            best = Some((i, at, n));
+            least_free = h.free_bytes;
+            if least_free == len {
+                break;
+            }
+        }
+    }
+    best
 }
 
 #[derive(Default)]
@@ -302,12 +322,21 @@ unsafe impl Send for Pool {}
 static POOLS: [Mutex<Pool>; KINDS] =
     [const { Mutex::new(Pool { heaps: Vec::new(), growth: Growth::Ready }) }; KINDS];
 
-/// Buffers placed, buffers given back, pieces lost (a buffer that took no
-/// private data), heaps released.
-static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Buffers placed, buffers given back, heaps released.
+static COUNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 fn pool(kind: Kind) -> std::sync::MutexGuard<'static, Pool> {
     POOLS[kind as usize].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn free_mb<H>(heaps: &[Option<Heap<H>>]) -> u64 {
+    heaps.iter().flatten().map(|h| h.free_bytes).sum::<u64>() >> 20
+}
+
+/// Free pieces including empty spares, in CARD_KINDS order. Omit a busy
+/// kind from the summary instead of waiting for allocations on the frame thread.
+pub(crate) fn card_free_mb() -> [Option<u64>; 3] {
+    CARD_KINDS.map(|kind| POOLS[kind as usize].try_lock().ok().map(|p| free_mb(&p.heaps)))
 }
 
 // Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
@@ -322,6 +351,14 @@ const UPLOAD_IDLE_MS: u64 = 10_000;
 // Publish the entire reserve policy at once to growth and return paths.
 static UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(UPLOAD_LIMIT);
 static LOW_RAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+static ON_RAM_PRESSURE: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Report the current pressure state to storage once per second. The callback
+/// runs on the present thread and must neither wait nor release buffers.
+pub fn on_ram_pressure(report: fn(bool)) {
+    let _ = ON_RAM_PRESSURE.set(report);
+}
 
 pub(crate) fn low_ram() -> bool {
     LOW_RAM.load(Ordering::Relaxed)
@@ -410,6 +447,9 @@ pub(crate) fn second() {
     let headroom = crate::pipeline::avail_memory_headroom();
     let ram = ram_pressure(low_ram(), headroom);
     LOW_RAM.store(ram, Ordering::Relaxed);
+    if let Some(report) = ON_RAM_PRESSURE.get() {
+        report(ram);
+    }
     if ram {
         crate::pager::reclaim_kept();
     }
@@ -541,17 +581,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     // Some(None) is a refusal, not a request for more space.
     let available = || {
         let mut pool = pool(kind);
-        let fullest = pool
-            .heaps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.as_ref()?;
-                let (at, n) = h.first_fit(len)?;
-                Some((h.free_bytes, i, at, n))
-            })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
+        if let Some((i, at, n)) = fullest_fit(&pool.heaps, len)
             && let Some(h) = pool.heaps[i].as_mut()
         {
             h.cut(at, n, len);
@@ -725,7 +755,7 @@ fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
 fn release(kind: Kind, released: Option<Heap>) {
     if let Some(h) = released {
         crate::hostmem::heap_of_pieces_gone(kind.place(), h.size);
-        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        COUNT[2].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
 }
@@ -753,18 +783,33 @@ pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
     let now = crate::host::now_ms();
-    let released = CARD_KINDS.map(|kind| {
+    // Start the worker outside the pool lock. Only a nonblocking offer
+    // happens under it, so a refused spare never disappears from the pool.
+    let Some(queue) = crate::host::release_queue() else { return };
+    for kind in CARD_KINDS {
         let mut pool = pool(kind);
         let growth = pool.growth;
-        let spare = pool.heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| trim_card_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
-            .and_then(Option::take);
-        (kind, spare)
-    });
-    // This sweep only runs at or above target. Reclaim before returning,
-    // even if the next memory sample would allow deferral again.
-    for (kind, spare) in released {
-        release(kind, spare);
+        offer_idle_card_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
+            let bytes = heap.size;
+            // Keep hostmem charged through destruction. On refusal remove
+            // the heap before ReleaseBatch::drop can uncharge or destroy it.
+            let batch = ReleaseBatch { heaps: vec![(kind, heap)], reservation: None };
+            queue.offer(batch, bytes).map(|mut back| back.heaps.pop().unwrap().1)
+        });
+    }
+}
+
+fn offer_idle_card_spare<H>(
+    heaps: &mut [Option<Heap<H>>],
+    growth: Growth,
+    now: u64,
+    idle_ms: u64,
+    offer: impl FnOnce(Heap<H>) -> Option<Heap<H>>,
+) {
+    if let Some(slot) = heaps.iter_mut()
+        .find(|h| h.as_ref().is_some_and(|h| trim_card_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
+    {
+        *slot = slot.take().and_then(offer);
     }
 }
 
@@ -775,6 +820,38 @@ mod tests {
     const ALL_KINDS: [Kind; KINDS] = [
         Kind::Card, Kind::Upload, Kind::ReadBack, Kind::Shared, Kind::CardTilesFixed, Kind::CardGeometryTiles,
     ];
+
+    #[test]
+    fn free_mb_sums_fragments_and_spares_before_rounding_and_skips_released_heaps() {
+        let fragmented = || {
+            let mut h = Heap {
+                heap: (), size: 2 << 20, free: BTreeMap::new(), free_bytes: 0, empty_since: None,
+            };
+            h.give_back(0, 384 << 10);
+            h.give_back(1 << 20, 384 << 10);
+            Some(h)
+        };
+        let spare = Heap {
+            heap: (), size: FIXED_TILE_HEAP, free: BTreeMap::from([(0, FIXED_TILE_HEAP)]),
+            free_bytes: FIXED_TILE_HEAP, empty_since: Some(0),
+        };
+        assert_eq!(free_mb(&[fragmented(), None, fragmented(), Some(spare)]), 1 + (FIXED_TILE_HEAP >> 20));
+    }
+
+    #[test]
+    fn fullest_fit_skips_fragmented_heaps_and_keeps_first_tie() {
+        let heap = |free: &[(u64, u64)]| Some(Heap {
+            heap: (), size: 64, free: free.iter().copied().collect(),
+            free_bytes: free.iter().map(|entry| entry.1).sum(), empty_since: None,
+        });
+        let heaps = [
+            None, heap(&[(0, 48)]), heap(&[(0, 8), (16, 8)]),
+            heap(&[(0, 8), (24, 16)]), heap(&[(0, 24)]), heap(&[(32, 16)]),
+        ];
+        assert_eq!(fullest_fit(&heaps[..5], 16), Some((3, 24, 16)));
+        assert_eq!(fullest_fit(&heaps, 16), Some((5, 32, 16)));
+        assert_eq!(fullest_fit(&heaps, 49), None);
+    }
 
     #[test]
     fn kinds_lock_independently_and_pieces_coalesce_on_return() {
@@ -958,6 +1035,19 @@ mod tests {
     }
 
     #[test]
+    fn refused_card_spare_is_reusable_and_retried_next_tick() {
+        let size = SMALL_CARD_HEAP;
+        let mut heaps = [Some(Heap {
+            heap: (), size, free: BTreeMap::from([(0, size)]), free_bytes: size, empty_since: Some(0),
+        })];
+        offer_idle_card_spare(&mut heaps, Growth::Ready, 100, 100, Some);
+        assert_eq!(fullest_fit(&heaps, size), Some((0, 0, size)));
+        assert_eq!(heaps[0].as_ref().unwrap().empty_since, Some(0));
+        offer_idle_card_spare(&mut heaps, Growth::Ready, 101, 100, |_| None);
+        assert!(heaps[0].is_none());
+    }
+
+    #[test]
     fn trim_requires_a_continuously_empty_spare_and_a_pool_that_can_grow() {
         for kind in ALL_KINDS {
             assert_eq!(CARD_KINDS.contains(&kind), kind.on_card());
@@ -1104,6 +1194,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a D3D12 device and a fresh process for the global heap pool"]
+    fn private_data_failure_rolls_back_card_and_upload_buffers() {
+        use crate::hostmem;
+        use windows::Win32::Foundation::E_FAIL;
+        use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0, ID3DDestructionNotifier};
+
+        static RETURNED_AT_DESTRUCTION: AtomicU64 = AtomicU64::new(u64::MAX);
+        unsafe extern "system" fn destroyed(_: *mut c_void) {
+            RETURNED_AT_DESTRUCTION.store(COUNT[1].load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: a live output slot and the default adapter.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+        let device = device.unwrap();
+        let purpose = hostmem::Pool::Copies;
+        for (kind, state) in [
+            (Kind::Card, D3D12_RESOURCE_STATE_COMMON),
+            (Kind::Upload, D3D12_RESOURCE_STATE_GENERIC_READ),
+        ] {
+            let place = kind.place() as usize;
+            let charged = || hostmem::now().pools[purpose as usize][place];
+            let before = charged();
+            let [placed, returned, ..] = counts();
+            RETURNED_AT_DESTRUCTION.store(u64::MAX, Ordering::Relaxed);
+            let mut address = 0;
+            let failed = buffer_with(&device, kind, purpose, STEP, state, D3D12_RESOURCE_FLAG_NONE, |b, _| {
+                assert_eq!(charged(), before + STEP);
+                let notifier = b.cast::<ID3DDestructionNotifier>().unwrap();
+                // SAFETY: a live buffer and a static callback using no context.
+                unsafe {
+                    address = b.GetGPUVirtualAddress();
+                    notifier.RegisterDestructionCallback(Some(destroyed), std::ptr::null()).unwrap();
+                }
+                Err(E_FAIL.into())
+            });
+            assert!(failed.is_none(), "{kind:?}: caller must fall back");
+            assert_eq!(RETURNED_AT_DESTRUCTION.load(Ordering::Relaxed), returned);
+            assert_eq!(&counts()[..3], &[placed + 1, returned + 1, 0]);
+            assert_eq!(charged(), before);
+            assert!(pool(kind).heaps[0].as_ref().unwrap().empty());
+            let retry = buffer(&device, kind, purpose, STEP, state, D3D12_RESOURCE_FLAG_NONE).unwrap();
+            // SAFETY: the retry is a live buffer on the same heap.
+            assert_eq!(unsafe { retry.GetGPUVirtualAddress() }, address);
+            assert_eq!(charged(), before + STEP);
+            drop(retry);
+            assert_eq!(charged(), before);
+            assert_eq!(&counts()[..3], &[placed + 2, returned + 2, 0]);
+        }
+    }
+
+    #[test]
     fn unsafe_or_invalid_buffer_heap_sizes_keep_automatic_sizing() {
         for raw in ["", "0", "16", "31", "33", "129", "-32", "32MB", "18446744073709551616"] {
             let card = card_heap_override(raw);
@@ -1189,7 +1331,7 @@ impl Piece {
         // SAFETY: a live `Piece`.
         let left = unsafe { &*this.cast::<Piece>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
-            // SAFETY: the last reference: made by `Box::into_raw` in `buffer`.
+            // SAFETY: the last reference: made by `Box::into_raw` in `buffer_with`.
             let piece = unsafe { Box::from_raw(this.cast::<Piece>()) };
             crate::hostmem::piece_back(piece.pool, piece.kind.place(), piece.len);
             give(piece.kind, piece.heap, piece.at, piece.len);
@@ -1237,6 +1379,23 @@ pub(crate) fn buffer(
     if !crate::hostmem::private_interfaces() {
         return None;
     }
+    buffer_with(device, kind, pool, size, state, flags, |buffer, owner| {
+        // SAFETY: a live buffer, which takes a reference until destruction.
+        unsafe { buffer.SetPrivateDataInterface(&KEY, owner) }
+    })
+}
+
+// Adapted from larp-more-better v0.8.0 b72e757d06 (GPL-3.0-or-later).
+#[track_caller]
+fn buffer_with(
+    device: &ID3D12Device,
+    kind: Kind,
+    pool: crate::hostmem::Pool,
+    size: u64,
+    state: D3D12_RESOURCE_STATES,
+    flags: D3D12_RESOURCE_FLAGS,
+    attach: impl FnOnce(&ID3D12Resource, &IUnknown) -> windows::core::Result<()>,
+) -> Option<ID3D12Resource> {
     let len = size.max(1).next_multiple_of(STEP);
     if len > MOST {
         return None;
@@ -1281,18 +1440,20 @@ pub(crate) fn buffer(
     // SAFETY: a COM object of ours, its first field its method table; the
     // `IUnknown` made here owns the reference it was made with.
     let unknown = unsafe { IUnknown::from_raw(piece.cast()) };
-    // SAFETY: a plain call on a live buffer; the host takes a reference of
-    // its own, and releases it when it destroys the buffer.
-    if unsafe { buffer.SetPrivateDataInterface(&KEY, &unknown) }.is_err() {
-        // The piece is given back when `unknown` goes, right here: keep it
-        // out of the heap instead, so that nothing else is placed in it
-        // while this buffer lives.
-        std::mem::forget(unknown);
-        COUNT[2].fetch_add(1, Ordering::Relaxed);
-    }
-    // Counted while taken; a lost piece stays counted, as it stays taken.
+    // Piece::release balances both counters even on attachment failure.
     crate::hostmem::piece(pool, kind.place(), len);
     COUNT[0].fetch_add(1, Ordering::Relaxed);
+    if let Err(error) = attach(&buffer, &unknown) {
+        // No caller has seen this resource. Destroy it before the last
+        // reference to its piece can make the range available again.
+        drop(buffer);
+        drop(unknown);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(
+            %error, ?kind, size, "placed buffer refused its heap piece, falling back to committed buffers"
+        ));
+        return None;
+    }
     Some(buffer)
 }
 
@@ -1378,8 +1539,8 @@ pub(crate) fn counts() -> [u64; 5] {
     [
         COUNT[0].load(Ordering::Relaxed),
         COUNT[1].load(Ordering::Relaxed),
-        COUNT[2].load(Ordering::Relaxed),
+        0, // Retain the lost-piece field for existing diagnostics.
         heaps,
-        COUNT[3].load(Ordering::Relaxed),
+        COUNT[2].load(Ordering::Relaxed),
     ]
 }

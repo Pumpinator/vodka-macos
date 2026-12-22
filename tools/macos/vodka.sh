@@ -23,9 +23,10 @@ if [ -n "${LARP_PHOTO_DIR:-}" ]; then
 fi
 export LARP_SHADER_REPLACE="${LARP_SHADER_REPLACE:-$(windows "$ROOT/target/shader-replace")}"
 
+default_console=series-s
 if [ "${1:-}" = run ]; then
     # Insert the default before any title arguments following "--".
-    console=series-s
+    console=$default_console
     for arg do
         case "$arg" in
             --console|--console=*) console=; break ;;
@@ -42,12 +43,19 @@ fi
 unset LARP_MACOS_PREWARM_STREAM
 native_game=
 if [ "${1:-}" = prewarm ]; then
+    # VODKA 0.9 keys prepared pipelines by console. Match the run default
+    # instead of inheriting prepare-shaders' Series X default.
+    case "$#/${3:-}/${4:-}" in
+        2//) console=$default_console ;;
+        4/--console/series-s|4/--console/series-x) console=$4 ;;
+        *) echo 'Usage: vodka.sh prewarm GAME [--console series-s|series-x]' >&2; exit 2 ;;
+    esac
     if [ "${LARP_MACOS_NATIVE_PREWARM:-0}" = 1 ]; then
         native_game=$2
     fi
     # Include containers captured in previous runs. The scanner deduplicates
     # these against the unpacked game and any packed SGD5 records.
-    set -- prepare-shaders --pipelines "$2" "$LARP_CACHE_DIR\pipelines\created-shaders.bin"
+    set -- prepare-shaders --pipelines --console "$console" "$2" "$LARP_CACHE_DIR\pipelines\created-shaders.bin"
 fi
 if [ "${1:-}" = run ] || [ "${1:-}" = prepare-shaders ]; then
     # CrossOver resolves the stock server relative to its signed loader.

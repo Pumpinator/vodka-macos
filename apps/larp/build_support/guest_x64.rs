@@ -14,6 +14,8 @@ pub fn link() {
     ));
     asm.push_str(&format!(
         include_str!("../src/lighting_x64.s"),
+        on_vp = "vodka_ec_subrender_on_light_vp",
+        set_vp_target = "LIGHT_SET_VP_TARGET",
         on_3f = "vodka_ec_subrender_on_light_at_3f",
         on_5120 = "vodka_ec_subrender_on_light_at_5120",
         on_49 = "vodka_ec_subrender_on_light_at_49",

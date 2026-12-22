@@ -196,7 +196,7 @@ def install(home: Path, src: Path, inline: bool = False) -> None:
     if inline:
         print("Inline Metal 4 hook installed. Launch with LARP_MACOS_FSR4_INLINE=1 and --fsr4 full-rg.")
     else:
-        print("FSR 4 installed. Choose Upscaler in F10 > Picture and restart VODKA.")
+        print("FSR 4 installed. Choose Upscaler in F10 > Graphics and restart VODKA.")
 
 
 def installed_runtime(home: Path, inline: bool = False) -> Path | None:

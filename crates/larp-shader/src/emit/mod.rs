@@ -516,7 +516,7 @@ pub struct HostShader {
     /// promoted to 1-DWORD native root descriptor tables (`t<t_reg>` in
     /// [`PROMOTED_TABLE_SRV_SPACE`]):
     /// `(t_reg, table_root_slot, table_entry_index, dxil_shape)` where `dxil_shape` is
-    /// `1,2,4,5,6,7,10,11` with bit `0x80` set for unsigned-integer typed views.
+    /// `1,2,4,5,6,7,9,10,11` with bit `0x80` set for unsigned-integer typed views.
     pub promoted_table_srvs: Vec<(u8, u8, u32, u8)>,
     /// How many of [`Self::promoted_table_srvs`], counted from its end, share
     /// one root descriptor table (a *bundle*, `LARP_BUNDLE_TABLE_SRVS`).
@@ -744,16 +744,27 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
     s.inputs = vec![position];
     let b = s.entry;
     let h = s.user_data_handle();
-    s.user_data = 1;
+    // The row plus the host's zero, as `lower::Lower::user_at` does (`USER_ZERO`).
+    let zeroed = lower::user_zero_wanted(HwStage::Ps);
+    s.user_data = 1 + u32::from(zeroed);
     let row = s.m.i32(0);
-    let r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    let mut r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    if zeroed {
+        let zero = s.m.extract(b, r, 1);
+        let row = s.m.bin(b, bitcode::Bin::Add, row, zero);
+        r = s.op(b, "cbufferLoadLegacy.i32", bitcode::Attr::ReadOnly, s.t.cbuf_ret, 59, &[h, row]);
+    }
     let mask = s.m.extract(b, r, 0);
     s.kill_by_quad_mask(b, 0, mask);
     s.m.terminate(b, bitcode::Term::Ret);
+    let mut user_data = vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }];
+    if zeroed {
+        user_data.push(UserData { index: 1, slot: 0, root: RootType::Other(USER_ZERO), dword: 0 });
+    }
     Ok(HostShader {
         stage: HwStage::Ps,
         dxil: s.finish(),
-        user_data: vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }],
+        user_data,
         samplers: Vec::new(),
         static_samplers: Vec::new(),
         root_cbvs: Vec::new(),

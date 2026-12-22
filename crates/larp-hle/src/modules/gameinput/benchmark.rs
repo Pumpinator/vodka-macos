@@ -1,7 +1,7 @@
 //! Private benchmark launches only. Replay the final pad readings, downstream
 //! of host input, stick shaping and keyboard emulation, exactly once.
 use super::{PadState, lock};
-use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+use larp_gpu::overlay;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -203,47 +203,15 @@ pub(super) fn picker() -> bool {
     } else {
         "30 FPS cap"
     };
-    let row = |band, tone, text| Row {
-        band,
-        spans: vec![Span {
-            column: 2,
-            text,
-            tone,
-        }],
+    let (console, size) = if state.series_s {
+        ("Series S", format!("1280x720 → {w}x{h}"))
+    } else {
+        ("Series X", format!("{w}x{h} native"))
     };
-    overlay::show(Panel {
-        columns: 54,
-        rows: vec![
-            row(
-                Band::Title,
-                Tone::Heading,
-                if state.series_s {
-                    "VODKA  /  SERIES S BENCHMARK".into()
-                } else {
-                    "VODKA  /  SERIES X BENCHMARK".into()
-                },
-            ),
-            row(
-                Band::Selected,
-                Tone::Value,
-                format!("{action}  /  {route}  /  {seconds} seconds"),
-            ),
-            row(
-                Band::Plain,
-                Tone::Text,
-                if state.series_s {
-                    format!("1280x720 -> {w}x{h}   Hardware RT   {rate}")
-                } else {
-                    format!("{w}x{h} native   Hardware RT   {rate}")
-                },
-            ),
-            row(
-                Band::Plain,
-                Tone::Dim,
-                "Using a save copy. Player A starts automatically.".into(),
-            ),
-        ],
-    });
+    overlay::show_benchmark(
+        format!("{console} · {route} · {action} · {seconds}s"),
+        format!("{size} · Hardware RT · {rate}. Using a save copy. Player A starts automatically."),
+    );
     tracing::info!("benchmark picker {action} {route}");
     true
 }

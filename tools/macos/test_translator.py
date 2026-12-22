@@ -138,9 +138,15 @@ class Comparison(unittest.TestCase):
         with patch.object(t, "KERNELS", self.root/"missing.dll"), self.assertRaisesRegex(ValueError, "--setup-crossarch"):
             t.main(["crossarch", "--arm64ec", "--run", "test"])
 
+    def test_old_host_missing_live_play_menu_needs_rebuild(self):
+        binary = self.root/"old.exe"
+        binary.write_bytes(t.EC_MARKER + b" VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+        binary.chmod(0o755)
+        self.assertFalse(t.binary_ready(native=True, binary=binary))
+
     def test_launch_uses_verified_prefix_and_snapshot(self):
         binary = self.root/"vodka.exe"
-        binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR")
+        binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR")
         binary.chmod(0o755)
         game = self.root/"game"
         self.config.write_text(json.dumps({"game": str(game), "wine": "wine", "gptk": "lib"}))
@@ -200,7 +206,7 @@ class Comparison(unittest.TestCase):
                 args = ["crossarch", "--wine", "arm", "--thread-qos", "--run", "test"]
                 with self.assertRaisesRegex(ValueError, "Rebuild.*--setup-crossarch"):
                     t.main([*args, "--arm64ec"])
-                binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+                binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
                 with patch.dict(os.environ, VODKA_ARM64EC="1"):
                     t.main(args)
                 self.assertNotIn("VODKA_ARM64EC", run.call_args.kwargs["env"])
@@ -243,6 +249,7 @@ class Comparison(unittest.TestCase):
                                          "LARP_MACOS_NATIVE_PREWARM":"1", "VODKA_FSR4":"off"}):
                 t.main(["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--prewarm"])
                 self.assertIn("series-x", run.call_args.args[0])
+                self.assertEqual(run.call_args_list[-2].args[0][-2:], ["--console", "series-x"])
                 for stage in run.call_args_list[-2:]:
                     x = stage.kwargs["env"]
                     self.assertEqual(x["LARP_RESOLUTION"], "1920x1080")
@@ -250,6 +257,7 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(x["LARP_FRAME_GENERATION"], "off")
                     self.assertEqual(x["LARP_RT"], "hardware")
                     self.assertEqual(x["LARP_FRAME_RATE"], "30")
+                    self.assertEqual(x["LARP_MVFG_FALLBACK"], "0")
                     self.assertTrue(x["WINEPREFIX"].endswith("crossarch-x1080/prefix"))
                     self.assertEqual(x["LARP_DATA_DIR"], env["LARP_DATA_DIR"])
                     for key in ("LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_CACHED_DRAWS", "LARP_MACOS_NATIVE_PREWARM"):
@@ -276,7 +284,7 @@ class Comparison(unittest.TestCase):
                 bench = [*series, "--arm64ec", "--vsync", "--thread-qos", "--benchmark", "--rush-hour"]
                 with patch.object(t, "KERNELS", dll), self.assertRaisesRegex(ValueError, "--setup-crossarch"):
                     t.main(bench)
-                ec_host.write_bytes(t.EC_MARKER + b" VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC Rush Hour")
+                ec_host.write_bytes(t.EC_MARKER + b" VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC Rush Hour")
                 ec_host.chmod(0o755)
                 with patch.object(t, "KERNELS", dll), patch.dict(os.environ, VODKA_BATCH_READBACKS="1"):
                     with patch.dict(os.environ, LARP_BARRIER_PRUNE="0"), self.assertRaisesRegex(ValueError, "requires LARP_BARRIER_PRUNE"):
@@ -341,6 +349,7 @@ class Comparison(unittest.TestCase):
                     t.main(series_s)
                     self.assertIn("series-s", run.call_args.args[0])
                     preset = run.call_args.kwargs["env"]
+                    self.assertNotIn("VODKA_PLAY_PRESET", preset)
                     self.assertNotIn("LARP_VSYNC", preset)
                     self.assertNotIn("LARP_NO_TEARING", preset)
                     for key, expected in dict(LARP_RT="hardware", LARP_FRAME_RATE="0", LARP_FRAME_GENERATION="off",
@@ -379,7 +388,7 @@ class Comparison(unittest.TestCase):
             args = ["crossarch", "--wine", "arm", "--play", "--draw-history", str(history)]
             with self.assertRaisesRegex(ValueError, "Rebuild"):
                 t.main(args)
-            binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR LARP_MACOS_DRAW_HISTORY")
+            binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR LARP_MACOS_DRAW_HISTORY")
             probed = {}
             probe.side_effect = lambda env: probed.update(env) or "passed"
             t.main(args)
@@ -405,7 +414,7 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["env"][key], value)
             self.assertEqual(run.call_count, 2)
             warm, launch = run.call_args_list
-            self.assertEqual(warm.args[0], ["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent)])
+            self.assertEqual(warm.args[0], ["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent), "--console", "series-s"])
             self.assertTrue(warm.kwargs["check"])
             self.assertEqual(launch.args[0][2:], ["run", "--console", "series-s", str(game),
                                                   "--execute", "--", "-skipToIIS"])
@@ -430,6 +439,7 @@ class Comparison(unittest.TestCase):
                                                       *budget, "--execute", "--", "-skipToIIS"])
                 for step in (warm, launch):
                     config = step.kwargs["env"]
+                    self.assertEqual(config["VODKA_PLAY_PRESET"], "low-memory" if budget else "standard")
                     self.assertEqual(config["LARP_FRAME_GENERATION"], "off")
                     self.assertEqual(config["LARP_RESOLUTION"], size)
                     self.assertEqual(config["LARP_UPSCALER_SCALE"], scale)

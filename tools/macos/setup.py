@@ -554,9 +554,10 @@ def main():
         return
     if args.setup:
         return os.execl("tools/macos/build.sh", "tools/macos/build.sh")
+    console = ["--console", args.console] if args.console else []
     if args.prewarm:
         print("Prewarming shaders. This can take a long time. The game will start automatically.", flush=True)
-        subprocess.run(["tools/macos/vodka.sh", "prewarm", str(exe.parent)], check=True)
+        subprocess.run(["tools/macos/vodka.sh", "prewarm", str(exe.parent), *console], check=True)
         # The first invocation already built this profile. Replay the real
         # render states at launch in addition to the offline shader scan.
         os.environ.update(VODKA_SKIP_BUILD="1", LARP_LAZY_PIPELINES="0")
@@ -573,7 +574,6 @@ def main():
         os.environ["LARP_UPSCALER_SCALE"] = SERIES_S_SCALES["4k"]
     if args.fps:
         os.environ["LARP_FRAME_RATE"] = args.fps
-    console = ["--console", args.console] if args.console else []
     title_args = [] if args.start_mode == "full" else ["--", "-skipToIIS"]
     if args.start_mode == "quick":
         os.environ["LARP_MACOS_QUICK_START"] = "1"

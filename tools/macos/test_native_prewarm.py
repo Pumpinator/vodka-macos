@@ -46,9 +46,9 @@ exit "$WINE_STATUS"
         path.write_text("#!/bin/sh\n" + contents + "\n")
         path.chmod(0o700)
 
-    def launch(self, **env):
+    def launch(self, *args, **env):
         return subprocess.run(
-            ["sh", "vodka.sh", "prewarm", str(self.game)], cwd=self.root,
+            ["sh", "vodka.sh", "prewarm", str(self.game), *args], cwd=self.root,
             env={"PATH": "/usr/bin:/bin", "BUILD_STATUS": "0", "WINE_STATUS": "0",
                  "LARP_MACOS_PREWARM_STREAM": "1", **env},
             stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
@@ -63,8 +63,15 @@ exit "$WINE_STATUS"
         def windows(path):
             return "Z:" + str(path).replace("/", "\\")
         self.assertEqual((self.root / "arguments").read_text().splitlines(),
-                         [str(self.binary), "prepare-shaders", "--pipelines", windows(self.game),
-                          windows(cache / "pipelines/created-shaders.bin")])
+                         [str(self.binary), "prepare-shaders", "--pipelines", "--console", "series-s",
+                          windows(self.game), windows(cache / "pipelines/created-shaders.bin")])
+
+    def test_explicit_console_reaches_the_pipeline_consumer(self):
+        for console in ("series-s", "series-x"):
+            result = self.launch("--console", console)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = (self.root / "arguments").read_text().splitlines()
+            self.assertEqual(args[3:5], ["--console", console])
 
     def test_default_failed_build_and_older_binary_retain_wine_discovery(self):
         result = self.launch()

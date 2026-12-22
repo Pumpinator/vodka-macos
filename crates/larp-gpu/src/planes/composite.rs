@@ -66,7 +66,7 @@ impl Composite {
             Some((midpoint, pipeline)) if table.ptr == *midpoint => pipeline,
             _ => &self.pipeline,
         };
-        draw(
+        draw_hud(
             &self.pass,
             host,
             list,

@@ -101,7 +101,7 @@ fn is_reparse_point(attributes: u32) -> bool {
 }
 
 // symlink_metadata also sees dangling links, which must never count as free names.
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+pub(crate) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -153,7 +153,7 @@ fn check_dir(dir: &Path) -> Result<bool> {
 
 fn runner(config: &Config) -> Result<&Path> {
     let exe = &config.paths.larp_exe;
-    let dir = exe.parent().context("Choose the VODKA core in Settings → Folders first.")?;
+    let dir = exe.parent().context("Choose the VODKA core in Settings → Launcher → Folders first.")?;
     ensure!(
         check_dir(dir)?
             && exe

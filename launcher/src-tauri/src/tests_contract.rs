@@ -68,9 +68,10 @@ pub(crate) fn isolated(setup: impl FnOnce(&mut Command, &Path), check: impl FnOn
 #[test]
 #[cfg(windows)]
 fn empty_config_has_the_windows_wire_defaults() {
-    let defaults: serde_json::Value = serde_json::from_str(
+    let mut defaults: serde_json::Value = serde_json::from_str(
         r#"{
         "activeProfile": "Default", "profiles": {},
+        "rainFixDefaultV090": true,
         "language": "auto",
         "rememberWindowState": true,
         "theme": {"preset": "ember", "colors": {}},
@@ -84,10 +85,10 @@ fn empty_config_has_the_windows_wire_defaults() {
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
             "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
-            "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
-            "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
+            "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true, "autoRuntimes": true,
+            "gameLanguage": "auto", "ultrawide": false, "noLetterbox": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
-            "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
+            "weatherFix": false, "rainFix": true, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": ""
@@ -96,6 +97,8 @@ fn empty_config_has_the_windows_wire_defaults() {
     )
     .unwrap();
     assert_eq!(to_value(Config::default()).unwrap(), defaults);
+    // Deserializing a legacy file leaves the migration pending until Config::load.
+    defaults["rainFixDefaultV090"] = json!(false);
     assert_eq!(
         to_value(serde_json::from_str::<Config>("{}").unwrap()).unwrap(),
         defaults
@@ -205,8 +208,9 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let file = root.join("launcher-config.json");
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
-    fs::write(old.join("vodka.exe"), "").unwrap();
-    fs::write(root.join("vodka.exe"), "").unwrap();
+    let stamp = format!("MZ\0VODKA-BUILD-ID:{};", env!("VODKA_BUILD_ID"));
+    fs::write(old.join("vodka.exe"), &stamp).unwrap();
+    fs::write(root.join("vodka.exe"), &stamp).unwrap();
     let mut paths = Paths {
         larp_exe: old.join("LARP.EXE"),
         ..Paths::default()
@@ -244,6 +248,36 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
 }
 
 #[test]
+fn launcher_palettes_and_legacy_colors_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    for preset in [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
+    ] {
+        config.theme.preset = preset.into();
+        config.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().theme, config.theme);
+    }
+
+    // Ink was saved as Obsidian with explicit token overrides.
+    config.theme = serde_json::from_value(json!({
+        "preset": "obsidian",
+        "colors": {
+            "bg": "#000000", "bg-elevated": "#080808", "surface": "#111111",
+            "surface-hover": "#1d1d1d", "border": "#2c2c2c", "border-strong": "#686868",
+            "fg": "#ffffff", "fg-muted": "#c2c2c2", "fg-subtle": "#808080",
+            "accent": "#ffffff", "accent-fg": "#000000", "ok": "#ffffff",
+            "warn": "#b8b8b8", "danger": "#ffffff"
+        }
+    }))
+    .unwrap();
+    config.save(dir.path()).unwrap();
+    assert_eq!(Config::load(dir.path()).unwrap().theme, config.theme);
+    config.theme.preset = "unknown".into();
+    assert!(config.validate().is_err());
+}
+
+#[test]
 fn unknown_json_survives_a_clean_read_but_is_dropped_on_rewrite() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -251,6 +285,7 @@ fn unknown_json_survives_a_clean_read_but_is_dropped_on_rewrite() {
     let exe = root.join("custom.exe");
     fs::write(&exe, "").unwrap();
     let mut input = json!({
+        "rainFixDefaultV090": true,
         "future": {"value": 1}, "launch": {"future": 2},
         "paths": {"larpExe": exe, "future": 3}, "theme": {"future": 4}
     });

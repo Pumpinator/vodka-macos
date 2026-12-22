@@ -51,6 +51,7 @@ def binary_ready(native=False, history=False, *, paired=False, binary=None):
         return False
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         return (image.find(b"VODKA_COMPARE_TRANSLATOR") >= 0
+                and (paired or image.find(b"VODKA_PLAY_PRESET") >= 0)
                 and ((image.find(EC_MARKER) >= 0) == ec_host)
                 and (not native or image.find(b"VODKA_ARM64EC") >= 0)
                 and (not history or image.find(b"LARP_MACOS_DRAW_HISTORY") >= 0))
@@ -368,10 +369,11 @@ def main(argv=None):
                          LARP_UPSCALER="dlss", LARP_UPSCALER_SCALE="1.0",
                          LARP_FRAME_GENERATOR="dlss", LARP_FRAME_GENERATION="2x" if args.framegen else "off",
                          LARP_FRAME_RATE="30", LARP_RT="hardware")
-        if args.framegen:
+        # A user can enable 2x from F10 even if Series X starts with it off.
+        if args.framegen or (args.play and not args.benchmark):
             overrides["LARP_MVFG_FALLBACK"] = "0"
-            if args.benchmark and os.getenv("LARP_MACOS_INLINE_FG") == "1":
-                overrides["LARP_MACOS_INLINE_FG"] = "1"
+        if args.framegen and args.benchmark and os.getenv("LARP_MACOS_INLINE_FG") == "1":
+            overrides["LARP_MACOS_INLINE_FG"] = "1"
     if args.series_s:
         overrides.update(LARP_UPSCALER="dlss", LARP_FRAME_GENERATION="off",
                          LARP_FRAME_RATE="0", LARP_RT="hardware")
@@ -506,6 +508,10 @@ def main(argv=None):
                               motion=os.environ.get("VODKA_BENCHMARK_MOTION") == "1",
                               guided=os.environ.get("VODKA_BENCHMARK_GUIDED") == "1")
         else:
+            if args.translator == CROSS:
+                # Only the interactive Mac menu may change launch defaults for
+                # the current session. Keep measurements and probes pinned.
+                env["VODKA_PLAY_PRESET"] = "low-memory" if args.low_memory else "standard"
             data = HOME/"data"
             data.mkdir(exist_ok=True)
             print(f"Using your regular save folder {data}", flush=True)
@@ -520,7 +526,8 @@ def main(argv=None):
             print("Prewarming shaders and pipelines before launch. This can take a long time.", flush=True)
             # The prewarm subcommand includes this prefix's captured shader containers.
             # Run it with the same executable, device, settings and cache as play.
-            subprocess.run(["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent)],
+            subprocess.run(["sh", "tools/macos/vodka.sh", "prewarm", str(game.parent),
+                            "--console", "series-x" if args.series_x else "series-s"],
                            env=env.copy(), cwd=ROOT, check=True)
             env["LARP_LAZY_PIPELINES"] = "0"
             print("Shader preparation finished. Starting with full pipeline preloading.", flush=True)

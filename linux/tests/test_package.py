@@ -21,8 +21,9 @@ SHADERS = (
 )
 FILES = (
     "LICENSE", "CHANGELOG.md", "README.md", "vodka.exe",
+    "licenses/Archivo-OFL.txt",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
-    "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",
+    "licenses/NIS-LICENSE.txt", "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh", *SHADERS,
 )
 
@@ -56,6 +57,7 @@ class PackageTests(unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
+        return result
 
     def launcher_args(self):
         path = self.base / "native launcher"
@@ -169,7 +171,8 @@ class PackageTests(unittest.TestCase):
 
     def test_incomplete_input_preserves_previous_release(self):
         self.output.write_bytes(b"previous")
-        for path in (self.portable / SHADERS[1], self.portable / "vodka.exe", self.launcher):
+        for path in (self.portable / SHADERS[1], self.portable / "licenses/Archivo-OFL.txt",
+                     self.portable / "vodka.exe", self.launcher):
             with self.subTest(path=path):
                 data = path.read_bytes()
                 path.unlink()
@@ -196,3 +199,28 @@ class PackageTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 src.unlink()
                 outside.rename(src)
+
+    def test_rejects_output_overwriting_native_launcher(self):
+        original = self.launcher.read_bytes()
+        self.output = self.launcher
+        result = self.package(success=False)
+        self.assertIn("Choose a separate output", result.stderr)
+        self.assertEqual(self.launcher.read_bytes(), original)
+
+    def test_rejects_output_inside_portable_directory(self):
+        for target in (
+            self.portable / "vodka-linux.tar.gz",
+            self.portable / "shader-replace/nvidia-od/vodka-linux.tar.gz",
+        ):
+            with self.subTest(target=target):
+                self.output = target
+                result = self.package(success=False)
+                self.assertIn("outside the portable directory", result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_rejects_empty_required_file_and_preserves_previous_archive(self):
+        self.output.write_bytes(b"previous")
+        (self.portable / "linux/run.sh").write_bytes(b"")
+        result = self.package(success=False)
+        self.assertIn("nonempty regular file", result.stderr)
+        self.assertEqual(self.output.read_bytes(), b"previous")

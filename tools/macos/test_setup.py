@@ -197,7 +197,7 @@ class Paths(unittest.TestCase):
                 build.assert_called_once_with(["sh", "tools/macos/build.sh"], check=True)
                 build.reset_mock()
                 require.reset_mock()
-                binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+                binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
                 binary.chmod(0o755)
                 setup.main()
                 native.assert_not_called()
@@ -209,7 +209,7 @@ class Paths(unittest.TestCase):
             host.assert_called_once()
             build.assert_not_called()
             native.assert_called_once()
-            binary.write_bytes(b"VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC ARM64EC host executable, x64 guest hooks")
+            binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC ARM64EC host executable, x64 guest hooks")
             setup.main()
             require.assert_called_with(False, build=False)
             self.assertEqual(native.call_count, 2)
@@ -258,7 +258,8 @@ class Paths(unittest.TestCase):
             self.assertEqual(exit_code.exception.code, 2)
 
     def test_prewarm_then_launch_and_stop_on_failure(self):
-        for args in (["--prewarm", str(self.game)], ["--prewarm"], ["--prewarm", "--render-mode", "quality"]):
+        for args in (["--prewarm", str(self.game)], ["--prewarm"], ["--prewarm", "--render-mode", "quality"],
+                     ["--prewarm", "--console", "series-x"]):
             with self.subTest(args=args), patch.object(setup.sys, "argv", ["start-macos.sh", *args]), \
                  patch.object(setup, "HOME", self.root), patch.object(setup, "CONFIG", self.root/"launcher.json"), \
                  patch.object(setup, "require_tools"), patch.object(setup, "compiler", return_value=self.game), \
@@ -269,9 +270,11 @@ class Paths(unittest.TestCase):
                  patch.dict(setup.os.environ, WINE=str(self.game), VODKA_GPTK_LIB=str(self.root), VODKA_GAME=""), \
                  patch.object(setup.subprocess, "run") as prepare, patch("builtins.print"):
                 setup.main()
-                prepare.assert_called_once_with(["tools/macos/vodka.sh", "prewarm", str(self.game.parent)], check=True)
+                console = ["--console", "series-x"] if "--console" in args else []
+                prepare.assert_called_once_with(
+                    ["tools/macos/vodka.sh", "prewarm", str(self.game.parent), *console], check=True)
                 launch.assert_called_once_with("tools/macos/vodka.sh", "tools/macos/vodka.sh",
-                                               "run", str(self.game), "--execute", "--", "-skipToIIS")
+                                               "run", *console, str(self.game), "--execute", "--", "-skipToIIS")
                 self.assertEqual(setup.os.environ["LARP_MACOS_QUICK_START"], "1")
                 self.assertEqual(setup.os.environ["LARP_LAZY_PIPELINES"], "0")
                 self.assertEqual(setup.os.environ["VODKA_SKIP_BUILD"], "1")

@@ -37,6 +37,7 @@ fn mac_scatter_round_trip() {
     // The copy-only pass does not initialize HEAP_SCATTER. Follow it with
     // two real graphics preludes so both scatter batches are exercised.
     for pass in 0..3 {
+        let mut idle = IdleScatter::default();
         let mut batch = PreludeSends::default();
         let mut copies = Vec::new();
         for i in 0..128 {
@@ -49,16 +50,16 @@ fn mac_scatter_round_trip() {
         copies.push(upload(pass % 2, 16, SIZE / 2, 32784));
         if pass != 0 {
             let mut submitted = host.submitted.lock().unwrap();
-            assert!(host.heap_scatter_send(number, &copies, Some(&mut batch)));
+            assert!(host.heap_scatter_send(number, &copies, Some(&mut batch), &mut idle));
             host.flush_prelude_sends(&mut submitted, &mut batch);
         } else {
             // Without a graphics prelude the host now uses the copy queue.
-            assert!(!host.heap_scatter_send(number, &copies, None));
+            assert!(!host.heap_scatter_send(number, &copies, None, &mut idle));
             host.copy_send(number, &copies);
         }
         // A subsequent small copy must wait for all preceding scatter writes.
         let tail = [upload(0, 16, 16 + pass * 256, 4)];
-        assert!(!host.heap_scatter_send(number, &tail, None));
+        assert!(!host.heap_scatter_send(number, &tail, None, &mut idle));
         if pass != 0 {
             HEAP_SCATTER.get().unwrap().as_ref().unwrap().before_heap_copy(host);
         }

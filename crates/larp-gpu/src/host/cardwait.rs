@@ -107,8 +107,8 @@ fn report_pending(queue: usize, target: u64) {
     let mut snapshot = Vec::new();
     for &index in flight.order.iter().take(32) {
         let labels = flight.lists.get(index).and_then(|list| {
-            let names = list.host().pipelines.try_lock().ok()?;
-            Some((names.len(), names.iter().take(24).cloned().collect::<Vec<_>>()))
+            let names = list.host().record.try_pipelines()?;
+            Some((names.len(), names.into_iter().take(24).collect::<Vec<_>>()))
         });
         snapshot.push((index, labels));
     }

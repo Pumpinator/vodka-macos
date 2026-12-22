@@ -1,4 +1,4 @@
-import type { Definition, LaunchOptions, PathCheckState, Paths, ProcessKind, SettingsTab } from './types'
+import type { Definition, Hardware, LaunchOptions, PathCheckState, Paths, ProcessKind, SettingsTab } from './types'
 
 const requiredPaths: Record<ProcessKind, (keyof Paths)[]> = {
   play: ['gameDir', 'larpExe', 'dataDir', 'cacheDir'],
@@ -83,36 +83,37 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
-    label: 'Console Profile',
-    description: 'Series S uses less video memory. Series X shows more detail.',
+    label: 'Console profile',
+    description: 'Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
+      ['ps5-pro', 'PS5 Pro'],
     ],
   },
   {
     key: 'useMfgUnlocker',
     label: 'Frame generation unlocker',
-    description: 'Enables DLSS frame generation on RTX 20, 30 and 40 series cards.',
+    description: 'Enables DLSS Frame Generation on RTX 20/30 when DLSS INT8 is off and unlocks 3×/4× Multi Frame Generation on RTX 40. RTX 40 at 2× and all RTX 50 modes work without it.',
     control: 'toggle',
   },
   {
     key: 'perfOverlay',
-    label: 'Performance Overlay',
-    description: 'Press F9 to show FPS, frame time and video memory use.',
+    label: 'Performance overlay',
+    description: 'Show the performance overlay when the game starts.',
     control: 'toggle',
   },
   {
     key: 'hidePipelineBanner',
     label: 'Hide shader progress',
-    description: 'Hide the progress bar while shaders and pipelines are prepared.',
+    description: 'Hides the on-screen shader loading bar.',
     control: 'toggle',
   },
   {
     key: 'dsInput',
     label: 'PlayStation input',
-    description: 'Auto keeps your input overrides. Try SDL if your controller does not respond.',
+    description: 'Auto works for most pads. Try SDL if yours is not detected.',
     control: 'select',
     choices: [
       ['auto', 'Auto'],
@@ -161,14 +162,20 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'ultrawide',
-    label: 'Ultrawide',
+    label: 'Ultrawide options (uw-options.ini)',
+    description: 'Native display size with FOV/HUD options from uw-options.ini. Applies with Resolution set to Auto.',
+    control: 'toggle',
+  },
+  {
+    key: 'noLetterbox',
+    label: 'Remove letterboxing',
     description: '',
     control: 'toggle',
   },
   {
     key: 'allowTearing',
     label: 'Allow tearing',
-    description: 'Reduces input delay. Turn off if you see horizontal lines.',
+    description: 'Lower input lag. Turn off if the screen tears.',
     control: 'toggle',
   },
   {
@@ -200,6 +207,12 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'autoRuntimes',
+    label: 'Install runtimes automatically',
+    description: 'Downloads the components your GPU and settings need, such as DLSS or FSR Frame Generation, before you play.',
+    control: 'toggle',
+  },
+  {
     key: 'autoMinimize',
     label: 'Minimize Launcher While Playing',
     description: 'Restores the launcher when you quit the game.',
@@ -220,38 +233,38 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'rainFix',
     label: 'Rain Fix (Experimental)',
-    description: 'Restores missing rain in free roam on build 1.0.2.1. Missions and cutscenes keep their own weather.',
+    description: 'Restores missing rain in free roam without changing mission weather.',
     control: 'toggle',
   },
   {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
-    description: 'Can improve smoothness. Turn off if your graphics driver crashes.',
+    description: 'Boosts GPU performance. Turn off if your driver crashes.',
     control: 'toggle',
   },
   {
     key: 'prepareMode',
     label: 'Shader preparation',
-    description: 'Full prepares the most before play. Balanced uses your play history. Fast saves time but may cause more stutter in new areas.',
+    description: 'Full prevents stutter best. Balanced is quicker. Fast skips ahead with more stutter.',
     control: 'select',
     choices: [['full', 'Full'], ['balanced', 'Balanced'], ['fast', 'Fast']],
   },
   {
     key: 'gpuCrashDiagnostics',
     label: 'GPU crash details',
-    description: 'Save extra details in launcher.log after a GPU crash. May reduce performance.',
+    description: 'Logs extra crash info for bug reports. Slightly lowers FPS.',
     control: 'toggle',
   },
   {
     key: 'lazyPipelines',
     label: 'Lazy Pipeline Compilation',
-    description: 'Loads faster but new areas may stutter the first time.',
+    description: 'Starts faster, but new areas stutter the first time.',
     control: 'toggle',
   },
   {
     key: 'subrenderWorkers',
     label: 'Rendering threads',
-    description: 'Choose Auto to match your CPU or select 5 to 8 rendering threads.',
+    description: 'CPU threads for rendering. Leave on Auto unless testing.',
     control: 'select',
     choices: [['0', 'Auto'], ...pairChoices('5', '6', '7', '8')],
   },
@@ -260,12 +273,12 @@ export const launchFields: LaunchFieldMeta[] = [
     label: 'DLSS model preset',
     description: 'Changes how DLSS rebuilds the image. Leave on Auto if unsure.',
     control: 'select',
-    choices: [['default', 'Default (K)'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+    choices: [['default', 'Auto'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
   },
   {
     key: 'dlssInt8',
     label: 'DLSS INT8 Acceleration (RTX 20/30)',
-    description: 'Speeds up DLSS on RTX 20 and 30 series cards. Replaces the frame generation unlocker when active.',
+    description: 'Speeds up DLSS on RTX 20/30 and provides DLSS Frame Generation directly without MFG Unlocker.',
     control: 'select',
     choices: [
       ['off', 'Off (Stock FP16)'],
@@ -280,32 +293,32 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mipBias',
     label: 'Texture Mip Bias',
-    description: "Leave blank to use the game's default bias. Try -0.5 or -1.0 to sharpen upscaled textures. Stronger sharpening may cause shimmer.",
+    description: "Negative values (-0.5 to -1.0) sharpen textures. Too low causes shimmer.",
     control: 'decimal',
     placeholder: 'Default (off)',
   },
   {
     key: 'streamBudget',
     label: 'Stream Budget',
-    description: "A number can only lower the game's streaming limits per category. On Windows with 12 to 24 GB of VRAM, leave blank to keep the full native pool.",
+    description: "Caps texture streaming memory in MB (minimum 512, e.g. 4096 for 4 GB). Leave blank for best quality.",
     control: 'integer',
-    min: 1,
+    min: 512,
     placeholder: 'Default',
     unit: 'MB',
   },
   {
     key: 'cardBudget',
-    label: 'Video memory limit',
-    description: '',
+    label: 'VRAM limit',
+    description: 'VRAM budget cap in MB (minimum 512, e.g. 8192 for 8 GB). Leave blank for Default.',
     control: 'integer',
-    min: 1,
+    min: 512,
     placeholder: 'Default',
     unit: 'MB',
   },
   {
     key: 'keptMipsMb',
     label: 'Texture cache',
-    description: 'Keeps textures in video memory to reduce reloading. Leave blank for Auto.',
+    description: 'Extra VRAM reserved for textures. Leave blank for Auto.',
     control: 'integer',
     min: 1,
     placeholder: 'Auto',
@@ -317,7 +330,7 @@ export const launchFields: LaunchFieldMeta[] = [
     description: '',
     control: 'integer',
     min: 0,
-    placeholder: '256',
+    placeholder: '16',
     unit: 'GB',
   },
   {
@@ -341,16 +354,12 @@ export const launchFields: LaunchFieldMeta[] = [
 ]
 
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
-  { id: 'graphics', label: 'Display' },
-  { id: 'upscaling', label: 'Upscaling & Frame Gen' },
-  { id: 'quality', label: 'Quality & World' },
-  { id: 'effects', label: 'Effects & Camera' },
-  { id: 'keybinds', label: 'Mouse & Keyboard' },
-  { id: 'controller', label: 'Controller' },
-  { id: 'game', label: 'Game & Launcher' },
-  { id: 'folders', label: 'Folders' },
+  { id: 'graphics', label: 'Graphics' },
+  { id: 'display', label: 'Display' },
+  { id: 'controls', label: 'Controls' },
+  { id: 'game', label: 'Game' },
+  { id: 'launcher', label: 'Launcher' },
   { id: 'advanced', label: 'Advanced' },
-  { id: 'experimental', label: 'Experimental' },
 ]
 
 export interface KeybindActionMeta {
@@ -389,64 +398,67 @@ export const autoCenterOptions: SegmentedOption[] = [
 // This changes how on-foot bindings are interpreted. It has no key capture.
 export const autoPadLayoutControl = {
   key: 'autoPadLayout',
-  label: 'Automatic controller layout',
-  description: 'Match on-foot keyboard controls to the in-game controller layout. Turn off to use your button bindings directly.',
+  label: 'Match controller layout',
+  description: 'Matches keyboard keys to your in-game controller layout.',
 } as const
 
 export const keybindGroups: KeybindGroupMeta[] = [
   {
-    title: 'Native PC Actions',
+    title: 'Extra PC keys',
     actions: [
-      { key: 'Headlights', label: 'Headlights', pad: 'Native action', description: 'Toggles vehicle headlights without ducking (H by default).' },
-      { key: 'QuickThrow', label: 'Quick Throw / Detonate', pad: 'Native action', description: 'Throws equipped throwable while aiming and detonates explosives (G by default).' },
-      { key: 'SwitchShoulder', label: 'Swap Camera Shoulder', pad: 'Native action', description: 'Swaps left/right aiming shoulder without jumping (X by default).' },
-      { key: 'Dive', label: 'Dive Underwater', pad: 'Native action', description: 'Dives underwater while swimming (Ctrl by default).' },
-      { key: 'VehicleAim', label: 'Drive-By Aim', pad: 'Native action', description: 'Aims from cars and boats without braking or opening the Weapon Wheel (RMB by default).' },
-      { key: 'Focus', label: 'Focus / Special Ability', pad: 'LS+RS', description: 'Single-button Focus / Special trigger (CapsLock or Mouse4 by default).' },
+      { key: 'Headlights', label: 'Headlights', pad: 'PC key', description: 'Toggles vehicle headlights without ducking (H by default).' },
+      { key: 'QuickThrow', label: 'Quick throw / Detonate', pad: 'PC key', description: 'Throws equipped throwable while aiming and detonates explosives (G by default).' },
+      { key: 'SwitchShoulder', label: 'Switch shoulder', pad: 'PC key', description: 'Swaps left/right aiming shoulder without jumping (X by default).' },
+      { key: 'Dive', label: 'Dive underwater', pad: 'PC key', description: 'Dives underwater while swimming (Ctrl by default).' },
+      { key: 'VehicleAim', label: 'Aim from vehicle', pad: 'PC key', description: 'Aims from cars and boats without braking or opening the Weapon Wheel (RMB by default).' },
+      { key: 'Focus', label: 'Focus / Special ability', pad: 'LS+RS', description: 'Single-button Focus / Special trigger (CapsLock or Mouse4 by default).' },
     ],
   },
   {
-    title: 'Vehicles & Aircraft',
+    title: 'Vehicles and aircraft',
     actions: [
       { key: 'Horn', label: 'Horn', pad: 'LS', description: '' },
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
-      { key: 'AircraftYawLeft', label: 'Aircraft Yaw Left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
-      { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
-      { key: 'AircraftPitchForward', label: 'Aircraft Pitch Forward', pad: 'LS Up', description: 'Lower the nose. Bind both pitch directions to use forward/back for throttle.' },
-      { key: 'AircraftPitchBack', label: 'Aircraft Pitch Back', pad: 'LS Down', description: 'Raise the nose. Clear either pitch direction to restore forward/back for pitch.' },
-      { key: 'AircraftGear', label: 'Aircraft Landing Gear', pad: 'LS', description: 'Toggle landing gear while piloting. This key takes priority over Quick Throw.' },
+      { key: 'AircraftYawLeft', label: 'Aircraft yaw left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
+      { key: 'AircraftYawRight', label: 'Aircraft yaw right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
+      { key: 'AircraftRollLeft', label: 'Aircraft Roll Left', pad: 'LS Left', description: 'Pilot-only bank left. Bind both roll directions to replace the shared movement axis in flight.' },
+      { key: 'AircraftRollRight', label: 'Aircraft Roll Right', pad: 'LS Right', description: 'Pilot-only bank right. Unbound keeps the shared movement axis; walking and driving never change.' },
+      { key: 'AircraftFire', label: 'Aircraft Fire Override', pad: 'Air RB', description: 'Pilot-only weapon fire (RB), independent of yaw keys. None keeps the original fire mapping.' },
+      { key: 'AircraftPitchForward', label: 'Aircraft pitch forward', pad: 'LS Up', description: 'Lower the nose. Bind both pitch directions to use forward/back for throttle.' },
+      { key: 'AircraftPitchBack', label: 'Aircraft pitch back', pad: 'LS Down', description: 'Raise the nose. Clear either pitch direction to restore forward/back for pitch.' },
+      { key: 'AircraftGear', label: 'Landing gear', pad: 'LS', description: 'Toggle landing gear while piloting. This key takes priority over Quick Throw.' },
     ],
   },
   {
-    title: 'Movement & Sprint',
+    title: 'Movement and sprint',
     actions: [
-      { key: 'MoveUp', label: 'Move Forward / Accelerate', pad: 'LS Up', description: '' },
-      { key: 'MoveDown', label: 'Move Backward / Brake', pad: 'LS Down', description: '' },
-      { key: 'MoveLeft', label: 'Move Left / Steer Left', pad: 'LS Left', description: '' },
-      { key: 'MoveRight', label: 'Move Right / Steer Right', pad: 'LS Right', description: '' },
-      { key: 'Sprint', label: 'Auto-Sprint Key (Optional)', pad: 'Sprint', description: '' },
+      { key: 'MoveUp', label: 'Move forward / Accelerate', pad: 'LS Up', description: '' },
+      { key: 'MoveDown', label: 'Move backward / Brake', pad: 'LS Down', description: '' },
+      { key: 'MoveLeft', label: 'Move left / Steer left', pad: 'LS Left', description: '' },
+      { key: 'MoveRight', label: 'Move right / Steer right', pad: 'LS Right', description: '' },
+      { key: 'Sprint', label: 'Auto-sprint (optional)', pad: 'Sprint', description: '' },
     ],
   },
   {
-    title: 'Combat & Actions',
+    title: 'Combat and actions',
     actions: [
-      { key: 'RT', label: 'Fire / Attack', pad: 'RT', description: 'Fire or increase throttle. Hold O for 50% in detected trigger minigames. Elsewhere (including single-axis throttle or missed prompts), also hold RightStickMouse (default Alt). With O held, use top-row 9/0 for less/more pressure. Release digits to maintain pressure, O to reset. Bound keys keep their actions.' },
-      { key: 'LT', label: 'Aim / Brake', pad: 'LT', description: 'Aim or brake. Hold U for 50% in detected trigger minigames. Elsewhere (including single-axis throttle or missed prompts), also hold RightStickMouse (default Alt). With U held, use top-row 7/8 for less/more pressure. Release digits to maintain pressure, U to reset. Bound keys keep their actions.' },
+      { key: 'RT', label: 'Fire / Attack', pad: 'RT', description: 'Fire or accelerate. Hold O (+ 9/0) for partial trigger pressure.' },
+      { key: 'LT', label: 'Aim / Brake', pad: 'LT', description: 'Aim or brake. Hold U (+ 7/8) for partial trigger pressure.' },
       { key: 'A', label: 'Run / Sprint / Confirm', pad: 'A', description: 'Shift sprints. Enter confirms menus.' },
       { key: 'B', label: 'Reload / Cancel / Melee', pad: 'B', description: '' },
-      { key: 'X', label: 'Jump / Climb / Boat Jump', pad: 'X', description: '' },
-      { key: 'Y', label: 'Enter / Exit Vehicle', pad: 'Y', description: '' },
-      { key: 'LB', label: 'Weapon Wheel', pad: 'LB', description: 'Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).' },
-      { key: 'RB', label: 'Cover / Car Fire', pad: 'RB', description: '' },
+      { key: 'X', label: 'Jump / Climb / Boat jump', pad: 'X', description: '' },
+      { key: 'Y', label: 'Enter / Exit vehicle', pad: 'Y', description: '' },
+      { key: 'LB', label: 'Weapon wheel', pad: 'LB', description: 'Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).' },
+      { key: 'RB', label: 'Take cover / Fire from vehicle', pad: 'RB', description: '' },
       { key: 'LS', label: 'Crouch / Gear', pad: 'LS', description: 'Ctrl and Shift only lean while driving.' },
-      { key: 'RS', label: 'Look Behind', pad: 'RS', description: 'Look behind on foot and in vehicles (C or Middle Click).' },
+      { key: 'RS', label: 'Look behind', pad: 'RS', description: 'Look behind on foot and in vehicles (C or Middle Click).' },
     ],
   },
   {
-    title: 'Menus & D-Pad',
+    title: 'Phone and menus',
     actions: [
-      { key: 'Menu', label: 'Pause Menu', pad: 'Menu', description: '' },
-      { key: 'View', label: 'Map / View', pad: 'View', description: 'Sends the View button to open the map. For Quick Navigation, hold D-Pad Down and press Space to cycle cameras. Press F7 for first-person view.' },
+      { key: 'Menu', label: 'Pause menu', pad: 'Menu', description: '' },
+      { key: 'View', label: 'Map / View', pad: 'View', description: 'Opens the map. Hold D-Pad Down + Space to cycle cameras.' },
       { key: 'DpadUp', label: 'D-Pad Up / Phone', pad: 'D-Up', description: 'Opens phone / navigates up.' },
       { key: 'DpadDown', label: 'D-Pad Down', pad: 'D-Down', description: 'Hold for Quick Navigation. Press Space while holding to cycle cameras.' },
       { key: 'DpadLeft', label: 'D-Pad Left', pad: 'D-Left', description: 'Left contextual action / radio.' },
@@ -454,14 +466,14 @@ export const keybindGroups: KeybindGroupMeta[] = [
     ],
   },
   {
-    title: 'Minigame Right-Stick Controls',
+    title: 'Minigame right stick controls',
     collapsible: true,
     actions: [
-      { key: 'RightStickMouse', label: 'Hold for Mouse Right-Stick', pad: '360° RS', description: 'Hold Alt to steer the 360° Right Stick with mouse during hotwiring, lockpicking, or fishing (auto-activates in detected minigames).' },
-      { key: 'LookUp', label: 'Right Stick Up', pad: 'RS Up', description: 'Keyboard Right Stick up fallback (I by default).' },
-      { key: 'LookDown', label: 'Right Stick Down', pad: 'RS Down', description: 'Keyboard Right Stick down fallback (K by default).' },
-      { key: 'LookLeft', label: 'Right Stick Left', pad: 'RS Left', description: 'Keyboard Right Stick left fallback (J by default).' },
-      { key: 'LookRight', label: 'Right Stick Right', pad: 'RS Right', description: 'Keyboard Right Stick right fallback (L by default).' },
+      { key: 'RightStickMouse', label: 'Hold for Mouse Right-Stick', pad: '360\u00b0 RS', description: 'Hold to steer the right stick with mouse during minigames.' },
+      { key: 'LookUp', label: 'Right stick up', pad: 'RS Up', description: 'Keyboard Right Stick up fallback (I by default).' },
+      { key: 'LookDown', label: 'Right stick down', pad: 'RS Down', description: 'Keyboard Right Stick down fallback (K by default).' },
+      { key: 'LookLeft', label: 'Right stick left', pad: 'RS Left', description: 'Keyboard Right Stick left fallback (J by default).' },
+      { key: 'LookRight', label: 'Right stick right', pad: 'RS Right', description: 'Keyboard Right Stick right fallback (L by default).' },
     ],
   },
 ]
@@ -475,14 +487,18 @@ export const graphicsTabFields: string[] = [
   'hdr_black_level',
   'hdr_brightness',
   'hdr_paper_white',
+  'aspectRatio',
   'resolution',
   'ultrawide',
+  'noLetterbox',
   'allowTearing',
   'vsync',
   'frame_rate',
+  'frame_pacing',
   'gamma',
   'perfOverlay',
   'panel_scale',
+  'panel_key',
   'perf_alerts',
   'hidePipelineBanner',
 ]
@@ -505,6 +521,7 @@ export const stickFields: string[] = [
 export const postfxFields: string[] = [
   'motion_blur',
   'depth_of_field',
+  'color_filter',
   'vignette',
   'aim_vignette',
   'dark_edges',
@@ -514,15 +531,26 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['texture_detail', 'texture_sharpness', 'anisotropic_filtering', 'full_reflections', 'draw_scale', 'crowd_density', 'traffic_density']
 
-/** Dedicated Upscaling & Frame Gen tab fields. */
+export const neuralRenderingFields = [
+  'neural_rendering',
+  'neural_rendering_scale',
+  'neural_rendering_passes',
+  'neural_rendering_style',
+  'neural_rendering_strength',
+  'neural_rendering_detail',
+  'neural_rendering_local_tone',
+  'neural_rendering_skin_detail',
+  'neural_rendering_auto_mask',
+  'neural_rendering_preset',
+]
+
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
   'ray_reconstruction',
-  'neural_rendering',
-  'neural_rendering_scale',
+  ...neuralRenderingFields,
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
@@ -533,11 +561,12 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
+  'rain_fix',
   'dlssPreset',
   'dlssInt8',
   'upscaler_sharpener',
@@ -562,49 +591,66 @@ export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
-  rain_fix: 'Auto follows the launcher toggle. On or Off overrides it and is saved by F10.',
+  perf_alerts: 'Auto warns when memory or shader compilation slows the game. Always shows what limits FPS. F11 dismisses a warning.',
+  first_person: 'First-person camera on foot and in vehicles. Press F7 to toggle.',
+  first_person_fov: 'Wider or narrower camera view in first person.',
+  rain_fix: 'Overrides Rain Fix live in game (Auto follows launcher).',
   display_mode: 'Press Alt+Enter to switch between windowed and borderless.',
   hdr: 'Turn on HDR in your display settings first.',
   hdr_peak_brightness: 'Set this to the peak brightness of your display.',
-  hdr_black_level: 'Lower gives deeper blacks. Raise it if shadows lose detail.',
+  hdr_black_level: 'Lower for deeper blacks, raise if shadows look crushed.',
   hdr_brightness: 'Overall brightness of the picture in HDR.',
   hdr_paper_white: 'Brightness of the HUD, menus and overlays in HDR.',
   resolution: '',
   frame_rate: '',
+  frame_pacing: 'Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.',
   upscaler: '',
-  upscaler_mode: 'Auto selects Quality on Series S and Performance on Series X.',
-  ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
-  neural_rendering: 'Experimental DLSS 5 lighting and detail, off by default. Requires native Windows, a current driver and an active upscaler. Get Runtimes under System. RTX 50 uses NVIDIA-signed dlss/nvngx_dlssnr.dll. RTX 20/30/40 uses unsigned openNR dlss-nr-compat/nvngx_dlssnr.dll, verified by SHA-256. Reduces FPS and uses more VRAM.',
-  neural_rendering_scale: 'At 25%, the model processes fewer pixels, but lighting and fine detail may look softer. Display resolution stays the same.',
+  upscaler_mode: 'Higher quality looks sharper. Performance gives more FPS.',
+  ray_reconstruction: 'Uses AI to make ray-traced reflections and shadows cleaner.',
+  neural_rendering: 'Experimental AI lighting boost for RTX GPUs. Heavy on FPS and VRAM.',
+  neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
+  neural_rendering_passes: 'Stacks multiple DLSS 5 passes per frame. 2× and 3× deepen the look but cost more GPU time and VRAM (capped at 1× on 8 GB GPUs).',
+  neural_rendering_style: 'Natural preserves original exposure and colours. Standard and Cinematic add stronger contrast.',
+  neural_rendering_strength: 'Blends the neural result with the original picture in linear light.',
+  neural_rendering_detail: 'Controls fine surface micro-contrast without lowering resolution.',
+  neural_rendering_local_tone: 'Adjusts local contrast and tone mapping applied by DLSS 5.',
+  neural_rendering_skin_detail: 'Controls character skin detail independently of world micro-contrast.',
+  neural_rendering_auto_mask: 'Automatically masks characters and foreground elements.',
+  neural_rendering_preset: 'Preset B is lighter and faster than Preset A.',
   upscaler_sharpening: '',
-  upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
+  upscaler_sharpener: 'RCAS looks natural, CAS (DLSS) boosts detail, NIS sharpens edges.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
-  reflex: 'Reduces the delay between input and what you see.',
-  frame_warp: 'Experimental. Adjusts the camera just before display without moving the HUD. Requires an NVIDIA RTX GPU, nvngx_latewarp.dll (install via Get Runtimes under System) and an active upscaler. Works without Frame Generation or with DLSS Frame Generation. FSR and XeSS Frame Generation are unsupported. Off by default.',
-  frame_warp_reach: 'Limits how far Frame Warp can rotate each frame. The default of 1.9° matches the NGX single-pass gather kernel. Higher values may cause artifacts at the edges of the screen.',
-  texture_detail: 'Lower this if you run out of video memory.',
-  decoration_resolution_shift: '0 keeps tattoos and decals at full resolution. Each step halves the resolution, down to 1/8 at 3. Restart the game to apply.',
+  reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
+  frame_warp: 'Experimental RTX camera warp for snappier aim. Needs an upscaler.',
+  frame_warp_reach: 'Max camera shift per frame. Above 1.9 deg may blur screen edges.',
+  texture_detail: 'Lower this if you run out of VRAM.',
+  texture_sharpness: 'Sharp keeps fine detail when upscaling. Choose Soft if metal grating or fabric shimmers. Off looks blurrier.',
+  anisotropic_filtering: 'Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game’s own, lower levels. After a change, the next start prepares some shaders again.',
+  full_reflections: 'Reflections in water and glass look sharper. Costs some FPS.',
+  decoration_resolution_shift: 'Controls tattoo and decal sharpness (0 = full, 3 = 1/8). Restart required.',
   motion_blur: '',
   depth_of_field: 'Blurs objects outside the focus area.',
+  color_filter: 'Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.',
   vignette: 'Darkens the corners of the screen.',
   aim_vignette: 'Darkens corners when aiming or driving fast.',
-  dark_edges: 'Turn back on if you see blocky edges.',
+  dark_edges: 'Removes dark screen borders. Turn back on if edges look blocky.',
   heat_haze: 'Adds a shimmer above hot surfaces.',
   draw_scale: 'Lower this to show fewer distant objects and improve FPS.',
   crowd_density: 'Fewer pedestrians can improve FPS in busy areas.',
   traffic_density: 'Fewer vehicles can improve FPS in busy areas.',
-  panel_scale: 'Size of the F9 performance overlay. Smaller covers less of the HUD.',
-  left_stick_sensitivity: 'Controller only. Below 100%, a full push no longer reaches full speed.',
-  left_stick_curve: 'Controller only. Quadratic softens small movements and keeps full speed at the edge.',
-  right_stick_sensitivity: 'Controller only. Below 100%, a full push no longer reaches full speed.',
-  right_stick_curve: 'Controller only. Quadratic softens small movements and keeps full speed at the edge.',
+  panel_key: 'Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut.',
+  panel_scale: 'Resize the performance overlay and its text.',
+  left_stick_sensitivity: 'Adjusts left stick speed. Below 100% caps movement speed.',
+  left_stick_curve: 'Quadratic gives finer precision on small stick movements.',
+  right_stick_sensitivity: 'Adjusts right stick speed. Below 100% caps turn speed.',
+  right_stick_curve: 'Quadratic gives finer precision on small stick movements.',
   gamma: '',
   scaling_mode: 'Sets the render resolution when upscaling is off.',
   taa: 'Smooths jagged edges over several frames.',
   motion_blur_limit: '',
   motion_blur_scale: '',
-  sync_interval: 'How many screen refreshes each frame stays visible.',
+  sync_interval: 'VSync frame divider (1 = full refresh rate, 2 = half).',
 }
 
 export const decorationResolution = {
@@ -631,6 +677,7 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   hdr: 'default',
   first_person: 'off',
   ray_reconstruction: 'off',
+  full_reflections: 'off',
   neural_rendering: 'off',
   frame_warp: 'off',
 }
@@ -659,6 +706,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
@@ -678,9 +726,58 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '50%', label: '50%' },
     { value: '25%', label: '25%' },
   ],
+  neural_rendering_passes: [
+    { value: 'default', label: '1×', matches: ['default', '1x'] },
+    { value: '2x', label: '2×' },
+    { value: '3x', label: '3×' },
+  ],
+  neural_rendering_style: [
+    { value: 'default', label: 'Natural', matches: ['default', 'natural'] },
+    { value: 'standard', label: 'Standard' },
+    { value: 'cinematic', label: 'Cinematic' },
+  ],
+  neural_rendering_strength: [
+    { value: 'default', label: '100%', matches: ['default', '100%'] },
+    { value: '80%', label: '80%' },
+    { value: '60%', label: '60%' },
+    { value: '40%', label: '40%' },
+    { value: '20%', label: '20%' },
+  ],
+  neural_rendering_detail: [
+    { value: 'default', label: '100%', matches: ['default', '100%'] },
+    { value: '75%', label: '75%' },
+    { value: '50%', label: '50%' },
+    { value: '25%', label: '25%' },
+    { value: '0%', label: '0%' },
+  ],
+  neural_rendering_local_tone: [
+    { value: 'default', label: '0%', matches: ['default', '0%'] },
+    { value: '25%', label: '25%' },
+    { value: '50%', label: '50%' },
+    { value: '75%', label: '75%' },
+    { value: '100%', label: '100%' },
+  ],
+  neural_rendering_skin_detail: [
+    { value: 'default', label: 'Auto', matches: ['default', 'auto'] },
+    { value: '0%', label: '0%' },
+    { value: '25%', label: '25%' },
+    { value: '50%', label: '50%' },
+    { value: '75%', label: '75%' },
+    { value: '100%', label: '100%' },
+  ],
+  neural_rendering_auto_mask: [
+    { value: 'default', label: 'On', matches: ['default', 'on'] },
+    { value: 'off', label: 'Off' },
+  ],
+  neural_rendering_preset: [
+    { value: 'default', label: 'Auto', matches: ['default', 'auto'] },
+    { value: 'A', label: 'A' },
+    { value: 'B', label: 'B' },
+  ],
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
+    { value: 'nis', label: 'NIS' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
@@ -702,14 +799,23 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   ],
   texture_detail: [
     { value: 'default', label: 'Full', matches: ['default', 'full'] },
-    { value: '1 level down', label: '−1 Level' },
-    { value: '2 levels down', label: '−2 Levels' },
+    { value: '1 level down', label: 'Half' },
+    { value: '2 levels down', label: 'Quarter' },
+  ],
+  texture_sharpness: [
+    { value: 'default', label: 'Sharp', matches: ['default', 'sharp'] },
+    { value: 'soft', label: 'Soft' },
+    { value: 'off', label: 'Off' },
+  ],
+  anisotropic_filtering: [
+    { value: 'default', label: 'On', matches: ['default', 'on'] },
+    { value: 'off', label: 'Off' },
   ],
   taa: [
     { value: 'default', label: 'Auto' },
-    { value: '0', label: 'Off (0)' },
-    { value: '1', label: '1' },
-    { value: '2', label: '2' },
+    { value: '0', label: 'Off' },
+    { value: '1', label: 'On' },
+    { value: '2', label: 'On (alternate)' },
   ],
   motion_blur: automaticSwitchOptions,
 }
@@ -719,25 +825,25 @@ export function isBinarySwitchDef(def: Definition): boolean {
 }
 
 export function advancedGroup({ key }: Definition): string {
-  if (key.includes('shadow') || key.startsWith('rt_') || key === 'bvh_quality') return 'Shadows & Ray Tracing'
+  if (key.includes('shadow') || key.startsWith('rt_') || key === 'bvh_quality') return 'Shadows and ray tracing'
   if (
     /(lighting|illumination|transmission|subsurface|volumetrics|lens_flares|timecycle)/.test(key) &&
     !key.startsWith('water_')
   ) {
-    return 'Lighting & Global Illumination'
+    return 'Lighting and fog'
   }
-  if (/(water|mirror|reflection|ssro)/.test(key)) return 'Water & Reflections'
-  if (key.startsWith('vehicle_') || key.startsWith('ped_')) return 'World, Vehicles & Peds'
-  if (/(lod|texture|tex_|mip|cull|imposter)/.test(key) && !key.startsWith('weapon_')) return 'LOD & Streaming'
-  return 'World, Vehicles & Peds'
+  if (/(water|mirror|reflection|ssro)/.test(key)) return 'Water and reflections'
+  if (key.startsWith('vehicle_') || key.startsWith('ped_')) return 'World, vehicles and people'
+  if (/(lod|texture|tex_|mip|cull|imposter)/.test(key) && !key.startsWith('weapon_')) return 'Textures and distance'
+  return 'World, vehicles and people'
 }
 
 export const advancedGroups = [
-  'Shadows & Ray Tracing',
-  'Lighting & Global Illumination',
-  'Water & Reflections',
-  'LOD & Streaming',
-  'World, Vehicles & Peds',
+  'Shadows and ray tracing',
+  'Lighting and fog',
+  'Water and reflections',
+  'Textures and distance',
+  'World, vehicles and people',
 ]
 
 export const runtimeHighlights: Record<string, string> = {
@@ -757,12 +863,13 @@ export const runtimeHighlights: Record<string, string> = {
 export const icons = {
   mods: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5h2.2a1.4 1.4 0 1 1 2.6 0H10v2.3a1.4 1.4 0 1 1 0 2.6V13H3V5.5Z"/></svg>`,
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
-  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  brand: `<svg viewBox="588 545 360 363" aria-hidden="true"><g fill="var(--accent, #ff7412)"><mask id="h5mini" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#h5mini)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,
   settings: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"/><circle cx="5.5" cy="4.2" r="1.5" fill="var(--bg-elevated)"/><circle cx="10.5" cy="8" r="1.5" fill="var(--bg-elevated)"/><circle cx="6.8" cy="11.8" r="1.5" fill="var(--bg-elevated)"/></svg>`,
   runtimes: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2 13.5 5 8 8 2.5 5 8 2Z"/><path d="M2.5 8 8 11l5.5-3"/><path d="M2.5 11 8 14l5.5-3"/></svg>`,
+  benchmark: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 11.5a5.5 5.5 0 1 1 11 0"/><path d="M8 11.5l2.6-3.4"/><path d="M2.5 13.5h11"/></svg>`,
   console: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M4.8 6.4 7 8.4l-2.2 2M8.4 10.4h2.8"/></svg>`,
   palette: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 2.2a5.8 5.8 0 0 1 0 11.6V2.2Z" fill="currentColor"/></svg>`,
   search: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.5"/><path d="m10.8 10.8 2.8 2.8"/></svg>`,
@@ -771,6 +878,8 @@ export const icons = {
   copy: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5V3.7A1.2 1.2 0 0 0 9.3 2.5H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8"/></svg>`,
   check: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.4 3 3 6-6.4"/></svg>`,
   shieldCheck: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2 13 4v4c0 3.1-2.1 5.1-5 6-2.9-.9-5-2.9-5-6V4l5-2Z"/><path d="m5.8 8.1 1.5 1.5 3.1-3.3"/></svg>`,
+  warn: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 3v5.6"/><circle cx="8" cy="12.4" r=".5" fill="currentColor"/></svg>`,
+  clock: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.7"/><path d="M8 5v3.2l2 1.3"/></svg>`,
   chevron: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6.2 3.5 3.6 3.5-3.6"/></svg>`,
   close: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>`,
   edit: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10.5-.5 3 3-.5 7.5-7.5-2.5-2.5L3 10.5Zm6-6 2.5 2.5"/></svg>`,
@@ -782,6 +891,7 @@ export const icons = {
   info: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.3v3.5"/><circle cx="8" cy="5.1" r=".6" fill="currentColor" stroke="none"/></svg>`,
   arrowRight: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M8.8 4.2 12.5 8l-3.7 3.8"/></svg>`,
   chat: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 3.6A1.4 1.4 0 0 1 3.2 2.2h6.2a1.4 1.4 0 0 1 1.4 1.4v3.8a1.4 1.4 0 0 1-1.4 1.4H5.6L3.2 10.6V8.8A1.4 1.4 0 0 1 1.8 7.4V3.6Z"/><path d="M12.6 5.6h.2a1.4 1.4 0 0 1 1.4 1.4v3.6a1.4 1.4 0 0 1-1.4 1.4v1.8l-2.4-1.8H7.8a1.4 1.4 0 0 1-1.3-.9"/></svg>`,
+  website: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>`,
   fluxer: `<svg viewBox="0 0 512 512" fill="none" aria-hidden="true"><path d="M256 0C397.385 0 512 114.615 512 256C512 397.385 397.385 512 256 512C114.615 512 0 397.385 0 256C0 114.615 114.615 0 256 0ZM187.53 266.057C171.987 266.057 157.206 269.562 143.187 276.571C129.321 283.581 118.044 294.781 109.359 310.171C103.743 320.3 100.041 332.574 98.2529 346.993C96.5986 360.334 107.829 371.2 121.271 371.2C135.049 371.2 145.336 359.626 148.673 346.259C150.564 338.68 153.612 332.67 157.815 328.229C165.891 319.695 176.101 315.429 188.444 315.429C196.673 315.429 204.216 317.486 211.073 321.6C217.93 325.562 226.844 332.343 237.815 341.943C254.577 356.724 269.359 367.467 282.159 374.171C294.959 380.724 309.13 384 324.673 384C340.216 384 354.997 380.495 369.016 373.486C383.035 366.476 394.387 355.276 403.073 339.886C408.811 329.718 412.521 317.389 414.202 302.899C415.745 289.597 404.498 278.857 391.106 278.857C377.243 278.858 366.904 290.561 363.218 303.927C361.421 310.442 358.706 315.952 355.073 320.457C347.454 329.905 337.016 334.629 323.759 334.629C315.53 334.629 308.063 332.647 301.359 328.686C294.806 324.571 285.816 317.714 274.387 308.114C257.473 293.943 242.615 283.429 229.815 276.571C217.168 269.562 203.073 266.057 187.53 266.057ZM187.53 128C171.987 128 157.206 131.505 143.187 138.514C129.321 145.524 118.044 156.724 109.359 172.114C103.743 182.243 100.041 194.517 98.2529 208.935C96.5985 222.276 107.829 233.142 121.271 233.143C135.049 233.143 145.336 221.569 148.673 208.202C150.564 200.623 153.612 194.613 157.815 190.171C165.891 181.638 176.101 177.371 188.444 177.371C196.673 177.371 204.216 179.429 211.073 183.543C217.93 187.505 226.844 194.286 237.815 203.886C254.577 218.667 269.359 229.41 282.159 236.114C294.959 242.667 309.13 245.943 324.673 245.943C340.216 245.943 354.997 242.438 369.016 235.429C383.035 228.419 394.387 217.219 403.073 201.829C408.811 191.661 412.521 179.332 414.202 164.842C415.745 151.539 404.498 140.8 391.106 140.8C377.243 140.8 366.904 152.504 363.218 165.87C361.421 172.385 358.706 177.895 355.073 182.4C347.454 191.848 337.016 196.571 323.759 196.571C315.53 196.571 308.063 194.59 301.359 190.629C294.806 186.514 285.816 179.657 274.387 170.057C257.473 155.886 242.615 145.371 229.815 138.514C217.168 131.505 203.073 128 187.53 128Z" fill="#FFFFFF"/></svg>`,
   kofi: `<svg viewBox="0 0 241 194" fill="none" aria-hidden="true"><path d="M96.1344 193.911C61.1312 193.911 32.6597 178.256 15.9721 149.829C1.19788 124.912 -0.00585938 97.9229 -0.00585938 67.7662C-0.00585938 49.8876 5.37293 34.3215 15.5413 22.7466C24.8861 12.1157 38.1271 5.22907 52.8317 3.35378C70.2858 1.14271 91.9848 0.958984 114.545 0.958984C151.259 0.958984 161.63 1.4088 176.075 2.85328C195.29 4.76026 211.458 11.932 222.824 23.5955C234.368 35.4428 240.469 51.2624 240.469 69.3627V72.9994C240.469 103.885 219.821 129.733 191.046 136.759C188.898 141.827 186.237 146.871 183.089 151.837L183.006 151.964C172.869 167.632 149.042 193.918 103.401 193.918H96.1281L96.1344 193.911Z" fill="#FFFFFF"/><path d="M15.1975 67.7674C15.1975 37.5285 33.3866 21.164 54.7559 18.4334C70.8987 16.387 90.906 16.1589 114.544 16.1589C151.372 16.1589 160.919 16.6151 174.559 17.9772C206.617 21.1576 225.255 40.937 225.255 69.3577V72.9941C225.255 99.3687 205.932 120.966 179.786 123.234C177.74 130.058 174.559 136.874 170.238 143.698C160.235 159.156 140.228 178.707 103.4 178.707H96.1264C66.1155 178.707 42.9277 165.751 29.0595 142.107C16.7814 121.422 15.1912 98.4563 15.1912 67.7674" fill="#202020"/><path d="M32.2469 67.9899C32.2469 97.3168 34.0654 116.184 43.6127 133.689C54.5225 153.924 74.3018 161.653 96.8117 161.653H103.857C133.411 161.653 147.736 147.329 155.693 134.829C159.558 128.462 162.966 121.417 164.784 112.547L166.147 106.864H174.332C192.521 106.864 208.208 92.09 208.208 73.2166V69.8082C208.208 48.6669 195.024 37.5228 172.058 34.7987C159.102 33.6646 151.372 33.2084 114.538 33.2084C89.7602 33.2084 72.0272 33.4364 58.6152 35.4828C39.7483 38.2134 32.2407 48.8951 32.2407 67.9899" fill="#FFFFFF"/><path d="M166.158 83.6801C166.158 86.4107 168.204 88.4572 171.841 88.4572C183.435 88.4572 189.802 81.8619 189.802 70.9523C189.802 60.0427 183.435 53.2195 171.841 53.2195C168.204 53.2195 166.158 55.2657 166.158 57.9963V83.6866V83.6801Z" fill="#202020"/><path d="M54.5321 82.3198C54.5321 95.732 62.0332 107.326 71.5807 116.424C77.9478 122.562 87.9515 128.93 94.7685 133.022C96.8147 134.157 98.8611 134.841 101.136 134.841C103.866 134.841 106.134 134.157 107.959 133.022C114.782 128.93 124.779 122.562 130.919 116.424C140.694 107.332 148.195 95.7383 148.195 82.3198C148.195 67.7673 137.286 54.8115 121.599 54.8115C112.28 54.8115 105.912 59.5882 101.136 66.1772C96.8147 59.582 90.2259 54.8115 80.9001 54.8115C64.9855 54.8115 54.5256 67.7673 54.5256 82.3198" fill="#FF5A16"/></svg>`,
   winMin: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8.5h9"/></svg>`,
@@ -794,12 +904,87 @@ export const icons = {
 // verified memory budgets for the output that the game actually creates.
 const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', '1920x1080', '1920x1200', '2560x1440'])
 
-export function outputSize(profile: string, resolution: string): string {
-  if (resolution !== 'default') return resolution
-  return profile === 'series-s' ? '1920x1080' : '3840x2160'
+type Display = Pick<Hardware, 'displayWidth' | 'displayHeight'>
+
+const fallbackResolutions = [
+  '5120x2160', '5120x1440', '3840x2400', '3840x2160', '3840x1600', '3840x1080',
+  '3440x1440', '2880x1920', '2880x1800', '2560x1600', '2560x1440', '2560x1080',
+  '2160x1440', '1920x1200', '1920x1080', '1680x1050', '1664x936', '1600x1200',
+  '1600x900', '1440x1080', '1440x900', '1280x960', '1280x800', '1280x720',
+]
+
+export function resolutionChoices(definitions: ReadonlyMap<string, Definition>): readonly string[] {
+  return definitions.get('resolution')?.choices ?? fallbackResolutions
 }
 
-export function fitBadges(key: string, launch: LaunchOptions): string[] {
+export const aspectRatios = ['16:9', '16:10', '21:9', '32:9', '3:2', '4:3'] as const
+type Aspect = typeof aspectRatios[number]
+
+// Match settings::aspect_group, including rounded and ultrawide display modes.
+export function aspectGroup(width?: number | null, height?: number | null): Aspect | undefined {
+  if (!width || !height) return
+  return aspectRatios.find(ratio => {
+    const [x, y] = ratio.split(':').map(Number)
+    const a = width * y, b = height * x
+    return Math.max(a, b) * 100 <= Math.min(a, b) * 103
+  })
+}
+
+export function resolutionAspect(size: string): Aspect | undefined {
+  const [w, h] = size.split('x').map(Number)
+  return aspectGroup(w, h)
+}
+
+export function displayAspect(display?: Display): Aspect | undefined {
+  return aspectGroup(display?.displayWidth, display?.displayHeight)
+}
+
+export function resolutionGroups(sizes: readonly string[], display?: Display) {
+  const first = displayAspect(display)
+  const order = first ? [first, ...aspectRatios.filter(a => a !== first)] : aspectRatios
+  return order.map(aspect => ({ aspect, sizes: sizes.filter(size => resolutionAspect(size) === aspect) }))
+    .filter(group => group.sizes.length)
+}
+
+// Only the output size is saved. Keep an explicit choice until its group changes.
+export function resolutionForAspect(aspect: string, launch: LaunchOptions, sizes: readonly string[], display?: Display): string {
+  if (aspect === 'default') return 'default'
+  if (resolutionAspect(launch.resolution) === aspect) return launch.resolution
+  const output = outputSize(launch.console, launch.resolution, display, launch.ultrawide)
+  const height = Number(output.split('x')[1])
+  const group = sizes.filter(size => resolutionAspect(size) === aspect)
+  return group.find(size => {
+    const [w, h] = size.split('x').map(Number)
+    return h <= height && w <= (display?.displayWidth || Infinity) && h <= (display?.displayHeight || Infinity)
+  }) ?? group.at(-1) ?? launch.resolution
+}
+
+// Keep new presets manual-only, matching AUTO_SIZES in hardware.rs.
+const autoSizes = [
+  '3840x2400', '3840x2160', '3440x1440', '2560x1600', '2560x1440', '1920x1200',
+  '1920x1080', '1680x1050', '1664x936', '1280x800', '1280x720',
+]
+
+// Same result as hardware::auto_output: Ultrawide fills the display at its own
+// size, otherwise choices are ranked in descending pixel count.
+export function outputSize(profile: string, resolution: string, display?: Display, ultrawide = false): string {
+  if (resolution !== 'default') return resolution
+  const { displayWidth: width, displayHeight: height } = display ?? {}
+  const x = profile === 'series-x'
+  if (width == null || height == null) return x ? '3840x2160' : '1920x1080'
+  if (ultrawide && width >= 640 && width <= 7680 && height >= 360 && height <= 4320) return `${width}x${height}`
+  const cap = x ? 3840 * 2400 : 2560 * 1440
+  let largest: string | undefined
+  for (const size of autoSizes) {
+    const [w, h] = size.split('x').map(Number)
+    if (w > width || h > height || w * h > cap) continue
+    if (w * height === h * width) return size
+    largest ??= size
+  }
+  return largest ?? '1280x720'
+}
+
+export function fitBadges(key: string, launch: LaunchOptions, display?: Display): string[] {
   switch (key) {
     case 'ray_reconstruction':
     case 'neural_rendering': return ['Experimental', 'Heavy VRAM']
@@ -808,17 +993,17 @@ export function fitBadges(key: string, launch: LaunchOptions): string[] {
     case 'frame_generation': return ['Heavy VRAM']
     case 'console': return launch.console === 'series-x' ? ['Heavy VRAM'] : []
     case 'resolution': {
-      const [w, h] = outputSize(launch.console, launch.resolution).split('x').map(Number)
+      const [w, h] = outputSize(launch.console, launch.resolution, display, launch.ultrawide).split('x').map(Number)
       return h >= 1440 || w * h >= 2560 * 1440 ? ['Heavy VRAM'] : []
     }
     default: return []
   }
 }
 
-export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean): boolean {
+export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean, display?: Display, ultrawide = false): boolean {
   if (profile !== 'series-s') return true
   return nvidia && (upscaler === 'dlss' || upscaler === 'default')
-    && seriesSNative.has(outputSize(profile, resolution))
+    && seriesSNative.has(outputSize(profile, resolution, display, ultrawide))
 }
 
 const renderScales = new Map([
@@ -831,11 +1016,11 @@ export function defaultUpscalerMode(profile: string): string {
 }
 
 // Preview the requested size. F9 reports the actual dispatch after any backend fallback.
-export function renderDimensions(profile: string, resolution: string, mode: string, upscaler: string, nvidia: boolean): string {
-  const output = outputSize(profile, resolution)
+export function renderDimensions(profile: string, resolution: string, mode: string, upscaler: string, nvidia: boolean, display?: Display, ultrawide = false): string {
+  const output = outputSize(profile, resolution, display, ultrawide)
   const backend = upscaler === 'default' ? (nvidia ? 'dlss' : 'fsr') : upscaler
   const effective = mode === 'default' || mode === 'auto' ? defaultUpscalerMode(profile)
-    : mode === 'native' && !allowsNative(profile, resolution, upscaler, nvidia) ? 'quality' : mode
+    : mode === 'native' && !allowsNative(profile, output, upscaler, nvidia) ? 'quality' : mode
   const scale = renderScales.get(effective)
   if (!scale || !/^\d+x\d+$/.test(output) || !['dlss', 'fsr', 'xess'].includes(backend)) return ''
   const unit = backend === 'dlss' && scale === 1 ? 1 : 16
@@ -846,7 +1031,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
 
 // Use the backend's discrete choices. Population steps are intentionally uneven.
 export const percentageKeys = new Set([
-  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity',
+  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity', 'color_filter',
 ])
 
 export function percentageSlider(choices: string[], value: string, fallback = '100%') {

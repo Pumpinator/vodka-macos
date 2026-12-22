@@ -20,11 +20,7 @@ pub(super) fn latest_crash_record(text: &str, pid: u32, started: u64) -> Option<
         })
 }
 
-pub(super) fn crash_tail(report: &RunReport, root: &Path, data_dir: &Path) -> String {
-    // Prefer the child's own output. It survives a fault before the file was flushed.
-    if !report.diagnostics.fault.is_empty() {
-        return report.diagnostics.fault.join("\n");
-    }
+fn crash_file(report: &RunReport, root: &Path, data_dir: &Path) -> String {
     if report.pid == 0 {
         return String::new();
     }
@@ -43,6 +39,26 @@ pub(super) fn crash_tail(report: &RunReport, root: &Path, data_dir: &Path) -> St
         .unwrap_or_default()
 }
 
+fn crash_evidence(report: &RunReport, root: &Path, data_dir: &Path) -> (String, FaultStack) {
+    let diagnostics = &report.diagnostics;
+    let tail = diagnostics.fault.join("\n");
+    let stack = &diagnostics.stack;
+    // Stderr wins. A truncated stack can only be completed by the same
+    // child's record, with the same fault header and the same frame prefix.
+    if !tail.is_empty() && (!tail.starts_with("unhandled exception ") || stack.frames.len() == FaultStack::LIMIT) {
+        return (tail, stack.clone());
+    }
+    let record = crash_file(report, root, data_dir);
+    let (header, file_stack) = FaultStack::from_record(&record);
+    if tail.is_empty() {
+        (record, file_stack)
+    } else if header == tail.lines().next() && file_stack.frames.starts_with(&stack.frames) {
+        (tail, file_stack)
+    } else {
+        (tail, stack.clone())
+    }
+}
+
 pub(super) fn diagnose_exit(
     kind: Kind,
     report: &RunReport,
@@ -50,7 +66,15 @@ pub(super) fn diagnose_exit(
     data_dir: &Path,
     vendor: Option<u32>,
 ) -> (String, Option<StartupError>, Option<crash::Crash>) {
-    let tail = crash_tail(report, root, data_dir);
+    let (tail, stack) = crash_evidence(report, root, data_dir);
+    if matches!(kind, Kind::Play | Kind::Shaders)
+        && report.exit.code() == Some(1)
+        && tail.is_empty()
+        && report.diagnostics.panic.is_none()
+        && let Some(message) = &report.diagnostics.shader_pack_error
+    {
+        return (message.clone(), None, None);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -77,11 +101,15 @@ pub(super) fn diagnose_exit(
     }
     let code = guest_code(&tail).or_else(|| report.exit.code());
     let diagnostics = &report.diagnostics;
-    // Keep the original diagnosis in launcher.log even when the UI offers recovery.
-    let message = diagnose_run(kind, code, diagnostics.panic.as_deref(), &tail);
     let startup = diagnostics.startup_error(kind, code, &tail);
     let crash = (kind == Kind::Play && !report.exit.success())
-        .then(|| crash::classify(code, diagnostics, &tail, startup, vendor));
+        .then(|| crash::classify(code, diagnostics, &tail, &stack, startup, vendor));
+    // Use the same rule for the Play card and the launcher log, before
+    // falling back to generic access violation or paging file advice.
+    let message = match &crash {
+        Some(card) if card.id == "rtss-dlss-fg" => crash::rtss_message(),
+        _ => diagnose_run(kind, code, diagnostics.panic.as_deref(), &tail),
+    };
     (message, startup, crash)
 }
 
@@ -97,7 +125,7 @@ pub(super) fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> Stri
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Logs → Open Logs Folder).",
+        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (System → Logs → Open Logs Folder).",
         kind.label()
     )
 }
@@ -265,7 +293,7 @@ pub(super) fn diagnose_run(
                 .map(|(name, offset)| format!(" at {name}+0x{offset:x}"))
                 .unwrap_or_default();
             format!(
-                "{} stopped on an illegal instruction (0xC000001D){location}. Include your CPU model and launcher.log in the report (Logs → Open Logs Folder).",
+                "{} stopped on an illegal instruction (0xC000001D){location}. Include your CPU model and launcher.log in the report (System → Logs → Open Logs Folder).",
                 kind.label()
             )
         }
@@ -285,7 +313,7 @@ pub(super) fn diagnose_run(
             } else if module == "amdxc64.dll" {
                 "Crash (0xC0000005 in AMD shader compiler): Update your AMD Radeon driver, try Series S, and share launcher.log if the crash repeats.".into()
             } else if matches!(module, "nvwgf2umx.dll" | "sl.interposer.dll") || module.contains("mfgunlocker") {
-                "Crash (0xC0000005 in NVIDIA / Frame Gen driver): Try turning off Built-in MFG-Unlocker or Frame Generation, and update your NVIDIA driver.".into()
+                "Crash (0xC0000005 in NVIDIA / Frame Gen driver): Try turning off Settings → Graphics → Frame generation → Unlock frame generation or Frame Generation, and update your NVIDIA driver.".into()
             } else if game_offset.is_some() {
                 if crate::platform::WRAPPED {
                     "Crash (0xC0000005 inside game code): Check free memory and verify the game files."
@@ -294,9 +322,9 @@ pub(super) fn diagnose_run(
                 }.into()
             } else {
                 if crate::platform::WRAPPED {
-                    "Crash (0xC0000005 access violation): Try disabling Built-in MFG-Unlocker and check crashes.log in Logs."
+                    "Crash (0xC0000005 access violation): Try disabling Settings → Graphics → Frame generation → Unlock frame generation and check crashes.log via System → Logs → Open Logs Folder."
                 } else {
-                    "Crash (0xC0000005 access violation): Try disabling Built-in MFG-Unlocker in Settings -> Upscaling, ensure Windows pagefile is System Managed, and check crashes.log in Open Logs Folder."
+                    "Crash (0xC0000005 access violation): Try disabling Settings → Graphics → Frame generation → Unlock frame generation, ensure Windows pagefile is System Managed, and check crashes.log via System → Logs → Open Logs Folder."
                 }.into()
             }
         }
@@ -306,7 +334,7 @@ pub(super) fn diagnose_run(
             if let Some((primary, _)) = primary_exception(hex, &lower) {
                 return diagnose_run(kind, Some(primary as i32), panic, crash_tail);
             }
-            format!("{} stopped unexpectedly (0xC0000409). This code alone does not identify the cause. Check launcher.log for the last error (Logs → Open Logs Folder).", kind.label())
+            format!("{} stopped unexpectedly (0xC0000409). This code alone does not identify the cause. Check launcher.log for the last error (System → Logs → Open Logs Folder).", kind.label())
         }
         0x8000_0003 => {
             if game_offset == Some(0x3e42541) {
@@ -315,7 +343,7 @@ pub(super) fn diagnose_run(
                 "Game Assertion (0x80000003): Missing or corrupted appdata0.rpf. Ensure game_scarlett_master.exe is in the same folder as your .rpf files.".into()
             } else if game_offset == Some(0x2219650) {
                 "Game assertion at +0x2219650 (0x80000003). If you use Native/DLAA on Series S, try Quality or Performance. Otherwise check crashes.log for details.".into()
-            } else if matches!(game_offset, Some(0x1ce6e13 | 0x29defb1)) {
+            } else if matches!(game_offset, Some(0x1ce6e13 | 0x29defb1 | 0x1330a44 | 0x1330a4a)) {
                 "Game Assertion (0x80000003): Corrupted or truncated .rpf archive in your game folder. Re-copy your game files.".into()
             } else if matches!(game_offset, Some(0x2215c35 | 0x23cf683)) {
                 "30-Second Hang Watchdog (0x80000003): First-time shader/pipeline compile took over 30s. Simply click Play again — compiled shaders are already saved!".into()
@@ -367,10 +395,10 @@ pub(super) fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
         if crate::platform::WRAPPED {
             "Direct3D 12 reported an invalid SDK configuration (0x887E0003). Check the runner and vkd3d-proton in System."
         } else {
-            "Direct3D 12 reported an invalid SDK configuration (0x887E0003). Check the Agility SDK under Components in System."
+            "Direct3D 12 reported an invalid SDK configuration (0x887E0003). Check the Agility SDK in System → Runtimes."
         }
     } else {
-        "Update your GPU driver, try with Frame Generation and Built-in MFG-Unlocker off, and click Play again. If it keeps happening, report it on GitHub with your logs (Logs -> Open Logs Folder)."
+        "Update your GPU driver, try disabling frame generation and Settings → Graphics → Frame generation → Unlock frame generation, and click Play again. If it keeps happening, report it on GitHub with your logs (System → Logs → Open Logs Folder)."
     };
     message.push_str(hint);
     message
@@ -398,7 +426,7 @@ pub(super) fn cpp_specific_hint(lower: &str) -> Option<&'static str> {
         })
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
         Some(
-            "It came from DLSS / Frame Generation: turn off Built-in MFG-Unlocker or Frame Generation and update your NVIDIA driver.",
+            "It came from DLSS / Frame Generation: turn off Settings → Graphics → Frame generation → Unlock frame generation or Frame Generation and update your NVIDIA driver.",
         )
     } else {
         None
