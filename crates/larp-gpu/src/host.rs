@@ -22227,7 +22227,7 @@ impl Meter {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
             if larp_core::host::on_macos() {
-                crate::pipeline::observe_frame(dt_us, h_us[HITCH_PSO_WAIT] != 0);
+                crate::pipeline::observe_frame(dt_us, h_us[HITCH_PSO_WAIT] != 0, before, now);
             }
             self.adaptive_wait_us += h_us[HITCH_ADAPTIVE_WAIT];
             crate::reflex::frame_load(crate::reflex::Load {
@@ -27611,7 +27611,10 @@ mod removal_report_tests {
         list.bump_indirect_epoch();
         let epoch = list.indirect_epoch();
         list.compute_run.store(3, Ordering::Relaxed);
-        list.deferred().budget_zeroed = true;
+        // Marking the budget zeroed without allocating its card buffer
+        // simulates the mapped fallback, which must refuse a second segment.
+        assert!(list.budget_with_notes(false).is_some() && list.deferred().budget_zeroed);
+        assert!(!list.shares_budget());
         // Not left open by a title close: nothing to take.
         assert!(!list.tail_open() && !list.claim_tail());
         // The recording ends and another follows: still open.
@@ -27643,6 +27646,24 @@ mod removal_report_tests {
         assert!(matches!(*list.close_state(), closing::State::Open));
         list.begin_segment();
         assert!(list.budget_with_notes(false).is_some() && list.deferred().budget_zeroed);
+        list.close();
+        list.release();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device"]
+    fn a_segment_with_only_a_mapped_budget_cannot_be_followed() {
+        let list = host().unwrap().new_list().unwrap();
+        // Model failure to allocate the per-recording GPU copy. The mapped
+        // words are cleared only once at submission, even on a real device.
+        assert!(list.card_budget.set(None).is_ok());
+        list.note_gpu_work();
+        assert!(list.budget_with_notes(false).is_some());
+        assert!(list.shares_budget());
+        list.end_segment();
+        assert!(!list.carries_on() && !list.claim_tail());
+        assert!(list.deferred().budget_zeroed);
         list.close();
         list.release();
     }

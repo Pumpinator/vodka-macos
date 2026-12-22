@@ -283,6 +283,8 @@ struct FrameClock {
     /// The last completed tick per event, serialized with cap changes by CLOCK.
     last: [u64; EVENT_KINDS],
     configured_fps: Option<u32>,
+    /// Interactive macOS play only: a configured zero then removes the flip wait.
+    interactive_macos: bool,
     live: Option<Live>,
     mip_sample: Option<mip_limits::Sample>,
 }
@@ -291,6 +293,7 @@ static CLOCK: Mutex<FrameClock> = Mutex::new(FrameClock {
     timer: None,
     last: [0; EVENT_KINDS],
     configured_fps: None,
+    interactive_macos: false,
     live: None,
     mip_sample: None,
 });
@@ -324,6 +327,11 @@ pub fn configure_fps(fps: Option<u32>) {
     clock().configured_fps = fps;
 }
 
+/// Use the interactive cap for display commits. Measured runs keep their original timer policy.
+pub fn set_interactive_macos(allowed: bool) {
+    clock().interactive_macos = allowed;
+}
+
 /// Apply a live F10 cap immediately, including the title's commit window.
 pub fn apply_live_fps(fps: Option<u32>) {
     change_cap(|clock| clock.apply(fps, None, current()));
@@ -351,8 +359,31 @@ impl FrameClock {
         self.timer.get_or_insert_with(|| Timer::new(now, SIXTIETH, 0))
     }
 
+    /// Whether blocking flips skip their wait. The nominal interval stays for
+    /// streaming and the other events. A slower request (a 30 FPS cutscene)
+    /// is the title's own and stays paced.
+    fn uncapped(&self) -> bool {
+        self.interactive_macos
+            && self.configured_fps == Some(0)
+            && self.timer.as_ref().is_none_or(|timer| timer.interval <= SIXTIETH)
+    }
+
     fn apply(&mut self, configured: Option<u32>, title: Option<u32>, frame: u64) {
+        let old_cap = self.configured_fps;
         self.configured_fps = configured;
+        if self.interactive_macos && configured == Some(0) {
+            // A live F10 reset can precede the next title commit or be the
+            // only change we see. Retire our slow timer and any adaptive
+            // hold now, but leave an independent cinematic interval alone.
+            self.live = None;
+            if let Some(timer) = self.timer.as_ref()
+                && (timer.interval <= SIXTIETH
+                    || old_cap.filter(|&fps| fps > 0).map(interval_of) == Some(timer.interval))
+            {
+                self.restart(SIXTIETH);
+            }
+            return;
+        }
         let Some(fps) = configured.or(title).filter(|&f| f > 0) else {
             self.live = None;
             return;
@@ -419,6 +450,9 @@ impl FrameClock {
         // The same 60 Hz requests can arrive under a configured cap above 60
         // (120). Keep that cap instead of falling back to 60 after a commit.
         match (asked_us, self.configured_fps) {
+            // A display commit may report the nominal refresh (or zero)
+            // instead of an arbitrary user cap, e.g. 45 FPS.
+            (0 | 16_667, Some(fps)) if self.interactive_macos && fps > 0 => interval_of(fps),
             (16_667, Some(40)) => Duration::from_micros(25_000),
             (16_667, Some(fps)) if fps > 60 => interval_of(fps),
             (0, _) => SIXTIETH,
@@ -526,6 +560,19 @@ struct Pacing {
     rebase: bool,
     catch_up: bool,
     adaptive: bool,
+    /// A blocking wait takes its next tick at once and restarts the phase there.
+    uncapped: bool,
+}
+
+impl Pacing {
+    /// Only flips are released. The adaptive hold would be a cap of its own.
+    fn for_event(self, kind: u32, uncapped: bool) -> Self {
+        if kind == FLIP && uncapped {
+            Self { adaptive: false, uncapped: true, ..self }
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -674,7 +721,7 @@ fn plan(elapsed: Duration, interval: Duration, first: u64, last: u64, limit: Dur
     // Opted-in polls can take the latest passed tick once, skipping any backlog.
     let (tick, hr, planned) = if next > after && (pacing.catch_up || limit.as_nanos() >= remaining) {
         (next - 1, S_OK, Duration::ZERO)
-    } else if pacing.replay && !poll {
+    } else if (pacing.replay || pacing.uncapped) && !poll {
         (next, S_OK, Duration::ZERO)
     } else if remaining > limit.as_nanos() {
         (next, TIMEOUT, limit)
@@ -707,8 +754,10 @@ impl Clock {
                 planned: Duration::ZERO, extra: Duration::ZERO,
             };
         };
-        // Outside unpaced replay, only the missed-tick branch succeeds with zero wait.
-        if pacing.rebase && !pacing.replay && !p.poll && p.hr == S_OK && p.planned.is_zero() {
+        // Outside unpaced replay, only a missed tick or an uncapped flip succeeds
+        // with zero wait. An uncapped flip always rebases: ticks that ran ahead of
+        // the clock would otherwise stall the first flips once a cap returns.
+        if (pacing.rebase || pacing.uncapped) && !pacing.replay && !p.poll && p.hr == S_OK && p.planned.is_zero() {
             self.start = now;
             self.first = p.tick;
         }
@@ -743,12 +792,14 @@ pub(crate) extern "system" fn wait(
         rebase: flip_rebase(),
         catch_up: catch_up(),
         adaptive: kind == FLIP && !replay && framepace::enabled(),
+        uncapped: false,
     };
     let index = (kind as usize).min(EVENT_KINDS - 1);
     let (start, interval, generation, mut plan, now, pacer) = {
         let mut clock = clock();
         let now = Instant::now();
         let previous = clock.last[index];
+        let pacing = pacing.for_event(kind, clock.uncapped());
         let timer = clock.timer_at(now);
         let interval = timer.interval;
         let generating = kind == FLIP && generation_owns_flip(
@@ -868,8 +919,125 @@ pub(crate) extern "system" fn statistics(
 mod tests {
     use super::*;
 
-    const PACED: Pacing = Pacing { replay: false, rebase: true, catch_up: false, adaptive: false };
+    const PACED: Pacing = Pacing { replay: false, rebase: true, catch_up: false, adaptive: false, uncapped: false };
     const ADAPTIVE: Pacing = Pacing { adaptive: true, ..PACED };
+
+    #[test]
+    fn uncapped_needs_permission_an_explicit_zero_and_no_slower_title_request() {
+        for allowed in [false, true] {
+            for configured_fps in [None, Some(0), Some(30), Some(60), Some(120)] {
+                let clock = FrameClock { configured_fps, interactive_macos: allowed, ..Default::default() };
+                assert_eq!(clock.uncapped(), allowed && configured_fps == Some(0));
+            }
+        }
+        let mut clock = FrameClock { configured_fps: Some(0), interactive_macos: true, ..Default::default() };
+        for (asked, nominal, uncapped) in [
+            (16_667, SIXTIETH, true),
+            (0, SIXTIETH, true),
+            (33_333, Duration::from_micros(33_333), false),
+            (16_667, SIXTIETH, true),
+        ] {
+            assert_eq!(clock.apply_title_interval(asked, 10), nominal);
+            assert_eq!(clock.uncapped(), uncapped, "{asked}");
+        }
+        clock.apply(Some(60), None, 20);
+        assert!(!clock.uncapped());
+        clock.apply(Some(0), None, 30);
+        assert!(clock.uncapped());
+        clock.apply(None, None, 40);
+        assert!(!clock.uncapped());
+        // A slower live cap is released immediately and stays clear after commit.
+        clock.apply(Some(30), None, 50);
+        clock.apply(Some(0), None, 60);
+        assert!(clock.uncapped());
+        clock.apply_title_interval(16_667, 61);
+        assert!(clock.uncapped());
+    }
+
+    #[test]
+    fn macos_live_caps_and_reset_work_without_another_display_commit() {
+        let mut clock = FrameClock { interactive_macos: true, ..Default::default() };
+        for fps in [20, 30, 37, 45, 97] {
+            clock.apply(Some(fps), None, 0);
+            for asked in [0, 16_667] {
+                assert_eq!(clock.apply_title_interval(asked, 8), interval_of(fps));
+            }
+            clock.apply(Some(0), None, 9);
+            assert!(clock.uncapped());
+        }
+        clock.apply(Some(45), None, 10);
+        clock.apply_title_interval(33_333, 17);
+        clock.apply(Some(0), None, 18);
+        assert!(!clock.uncapped(), "keep a separate cinematic interval");
+        clock.apply_title_interval(16_667, 19);
+        assert!(clock.uncapped());
+    }
+
+    #[test]
+    fn uncapped_releases_only_blocking_flips() {
+        let ms = Duration::from_millis;
+        for kind in [ORIGIN, 1, 3] {
+            let pacing = ADAPTIVE.for_event(kind, true);
+            assert!(pacing.adaptive && !pacing.uncapped);
+        }
+        assert!(!ADAPTIVE.for_event(FLIP, false).uncapped);
+        let free = ADAPTIVE.for_event(FLIP, true);
+        let p = plan(ms(1), SIXTIETH, 0, 0, ms(100), free).unwrap();
+        assert_eq!((p.tick, p.hr, p.planned, p.target), (1, S_OK, Duration::ZERO, ms(1)));
+        // Polls keep their tick, result and time-out.
+        for (elapsed, last, limit) in [(1, 0, 0), (1, 0, 5), (15, 0, 5), (19, 0, 0), (1, 2, 5)] {
+            let fields = |pacing| {
+                let p = plan(ms(elapsed), SIXTIETH, 0, last, ms(limit), pacing).unwrap();
+                (p.tick, p.poll, p.hr, p.planned, p.target)
+            };
+            assert!(fields(free).1);
+            assert_eq!(fields(free), fields(PACED));
+        }
+    }
+
+    #[test]
+    fn a_cap_after_uncapped_flips_waits_at_most_one_interval() {
+        let ms = Duration::from_millis;
+        for rebase in [true, false] {
+            let mut now = Instant::now();
+            let mut timer = Timer::new(now, SIXTIETH, 0);
+            let base = Pacing { rebase, ..ADAPTIVE };
+            let mut last = 0;
+            for tick in 1..=500 {
+                now += ms(2);
+                let p = flip(&mut timer, now, last, ms(100), base.for_event(FLIP, true));
+                assert_eq!((p.tick, p.hr, p.planned), (tick, S_OK, Duration::ZERO));
+                last = p.tick;
+            }
+            let origin = timer.clocks[ORIGIN as usize];
+            assert_eq!((origin.start, origin.first), (now - ms(1_000), 0));
+            now += ms(2);
+            let p = flip(&mut timer, now, last, ms(100), base);
+            assert_eq!((p.tick, p.hr, p.planned), (501, S_OK, SIXTIETH - ms(2)));
+        }
+    }
+
+    #[test]
+    fn uncapped_flips_drop_the_adaptive_hold_and_never_learn_one() {
+        let mut now = Instant::now();
+        let mut timer = Timer::new(now, SIXTIETH, 0);
+        let mut last = 0;
+        let mut step = |timer: &mut Timer, pacing| {
+            now += Duration::from_millis(31);
+            let p = flip(timer, now, last, Duration::from_millis(100), pacing);
+            last = p.tick;
+            now += p.planned;
+            p.planned
+        };
+        for _ in 0..40 {
+            step(&mut timer, ADAPTIVE);
+        }
+        assert!(step(&mut timer, ADAPTIVE) > Duration::ZERO);
+        for _ in 0..40 {
+            assert_eq!(step(&mut timer, ADAPTIVE.for_event(FLIP, true)), Duration::ZERO);
+            assert!(timer.pacer.is_none());
+        }
+    }
 
     #[test]
     fn vblanks_yield_to_the_live_adaptive_controller_until_it_stops() {

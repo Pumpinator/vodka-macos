@@ -182,15 +182,20 @@ fn resolution_path(requested: Option<(u32, u32)>, toggled: bool) -> ResolutionPa
 
 /// Start only the patches needed by the selected output. Hosted sizes leave
 /// heap, page pool and back-buffer sizing to the runtime.
-pub fn start_ultrawide(game_dir: Option<&Path>) {
+pub fn start_ultrawide(game_dir: Option<&Path>) -> anyhow::Result<()> {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
-    let custom = match resolution_path(requested_resolution(), toggled) {
-        ResolutionPath::Title => return,
-        ResolutionPath::Hosted(size) => Some(size),
+    let custom = match resolution_path(requested_resolution()?, toggled) {
+        ResolutionPath::Title => return Ok(()),
+        ResolutionPath::Hosted(size) => {
+            anyhow::ensure!(larp_ultrawide::host_covers_size(size),
+                "The {}x{} picture and HUD exceed the render-target heap. Choose a smaller output.", size.0, size.1);
+            Some(size)
+        }
         ResolutionPath::Ini => None,
     };
     let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
-        return;
+        anyhow::ensure!(custom.is_none(), "Cannot locate the built-in resolution patches");
+        return Ok(());
     };
     let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
     if started.patching
@@ -214,10 +219,14 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
             started.ini.display()
         ),
     }
+    Ok(())
 }
 
-fn requested_resolution() -> Option<(u32, u32)> {
-    larp_game::settings::output_choice(&std::env::var("LARP_RESOLUTION").ok()?)
+fn requested_resolution() -> anyhow::Result<Option<(u32, u32)>> {
+    let Some(text) = std::env::var_os("LARP_RESOLUTION") else { return Ok(None) };
+    let text = text.to_string_lossy();
+    larp_hle::settings::requested_output(&text)
+        .map_err(|reason| anyhow::anyhow!("LARP_RESOLUTION={text} cannot be used. {reason}."))
 }
 
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
@@ -268,12 +277,20 @@ mod tests {
         use super::{ResolutionPath::*, resolution_path};
         for toggled in [false, true] {
             assert_eq!(resolution_path(Some((2560, 1440)), toggled), Title);
-            for size in [(3440, 1440), (2560, 1080)] {
+            for size in [(3440, 1440), (2560, 1080), (3441, 1440), (1080, 1080)] {
                 assert_eq!(resolution_path(Some(size), toggled), Hosted(size));
             }
         }
         assert_eq!(resolution_path(None, true), Ini);
         assert_eq!(resolution_path(None, false), Title);
+    }
+
+    #[test]
+    fn custom_sizes_use_the_hosted_patches_with_matching_memory_checks() {
+        for (w, h) in [(3441, 1440), (1080, 1920), (4800, 3000), (5200, 1600), (7680, 2160), (7680, 4320)] {
+            let accepted = larp_game::settings::custom_output(&format!("{w}x{h}")).is_ok();
+            assert_eq!(accepted, larp_ultrawide::host_covers_size((w, h)), "{w}x{h}");
+        }
     }
 
     #[test]

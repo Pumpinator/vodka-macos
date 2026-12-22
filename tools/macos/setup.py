@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -28,48 +29,120 @@ GPTK_LINK = "https://developer.apple.com/download/all/?q=Game%20Porting%20Toolki
 # At 1080p output, keep launcher presets at 720p internal or above.
 RENDER_SCALES = {"quality": "0.66666667", "ultra-quality": "0.77", "native": "1.0"}
 OUTPUT_SIZES = {"720p": "1280x720", "1080p": "1920x1080", "4k": "3840x2160"}
+MAX_OUTPUT_PIXELS = 14_400_000  # hosted render-target heap, see larp-ultrawide
 FSR4_MODES = ("off", "full", "lossy", "full-rg", "lite", "lite-rg")
 SERIES_S_SCALES = {"720p": "1.0", "1080p": RENDER_SCALES["quality"], "4k": "0.33333334"}
 
 
-def main_display_size():
-    """Read the main display once at startup, independent of Wine's DPI mode."""
+def native_display_size():
+    """Read the main display's physical pixels for CrossArch --output auto."""
     import ctypes
     try:
         cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        ref = ctypes.c_void_p
+        for query, result, arguments in (
+            (cg.CGMainDisplayID, ctypes.c_uint32, []),
+            (cg.CGDisplayCopyAllDisplayModes, ref, [ctypes.c_uint32, ref]),
+            (cg.CGDisplayCopyDisplayMode, ref, [ctypes.c_uint32]),
+            (cg.CGDisplayModeGetIOFlags, ctypes.c_uint32, [ref]),
+            (cg.CGDisplayModeGetPixelWidth, ctypes.c_size_t, [ref]),
+            (cg.CGDisplayModeGetPixelHeight, ctypes.c_size_t, [ref]),
+            (cf.CFArrayGetCount, ctypes.c_long, [ref]),
+            (cf.CFArrayGetValueAtIndex, ref, [ref, ctypes.c_long]),
+            (cf.CFRelease, None, [ref]),
+        ):
+            query.restype, query.argtypes = result, arguments
+
+        def pixels(mode):
+            return cg.CGDisplayModeGetPixelWidth(mode), cg.CGDisplayModeGetPixelHeight(mode)
+
         display = cg.CGMainDisplayID()
-        width, height = cg.CGDisplayPixelsWide, cg.CGDisplayPixelsHigh
-        for query in (width, height):
-            query.argtypes = [ctypes.c_uint32]
-            query.restype = ctypes.c_size_t
-        return width(display), height(display)
+        native = []
+        modes = cg.CGDisplayCopyAllDisplayModes(display, None)
+        if modes:
+            try:
+                for i in range(cf.CFArrayGetCount(modes)):
+                    mode = cf.CFArrayGetValueAtIndex(modes, i)
+                    if cg.CGDisplayModeGetIOFlags(mode) & 0x02000000:  # kDisplayModeNativeFlag
+                        native.append(pixels(mode))
+            finally:
+                cf.CFRelease(modes)
+        if not native:
+            # Some external and virtual displays do not mark a native mode.
+            mode = cg.CGDisplayCopyDisplayMode(display)
+            if mode:
+                try:
+                    native.append(pixels(mode))
+                finally:
+                    cf.CFRelease(mode)
+        width, height = max(native, key=lambda size: size[0] * size[1], default=(0, 0))
+        if width > 0 and height > 0:
+            return width, height
     except (OSError, AttributeError):
-        return 0, 0
+        pass
+    raise ValueError("Cannot read the main display size. Use --output WIDTHxHEIGHT instead of auto.")
 
 
-def display_output(width, height):
-    # Retina scaling changes the dimensions, usually by the same factor.
-    # Require a close aspect match so an unknown display stays at 1080p.
-    if width > 0 and height > 0:
-        sizes = ((3024, 1964), (3456, 2234), (1920, 1200), (3440, 1440))
-        w, h = min(sizes, key=lambda size: abs(size[0] / size[1] - width / height))
-        if abs(width * h - w * height) <= 0.002 * w * height:
-            return f"{w}x{h}"
-    return OUTPUT_SIZES["1080p"]
+def play_output(value):
+    """Parse a CrossArch output alias or exact size without changing its aspect."""
+    if value in (*OUTPUT_SIZES, "qhd", "auto"):
+        return value
+    match = re.fullmatch(r"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})", value)
+    # Match the title patcher's side limits. The runtime also checks the
+    # render-target and HUD budgets before it starts the title.
+    if not match or not (640 <= int(match[1]) <= 7680 and 360 <= int(match[2]) <= 4320):
+        raise argparse.ArgumentTypeError(
+            "use auto, 720p, 1080p, qhd, 4k or WIDTHxHEIGHT (640–7680 wide, 360–4320 high)")
+    if int(match[1]) * int(match[2]) > MAX_OUTPUT_PIXELS:
+        raise argparse.ArgumentTypeError("the output exceeds the 14.4 million pixel budget")
+    return value
+
+
+def play_scale(value):
+    """Parse the CrossArch render scale as a ratio of the output size."""
+    if value in ("native", "1", "1.0"):
+        return RENDER_SCALES["native"]
+    if not re.fullmatch(r"0\.[0-9]+", value) or float(value) < 0.33:
+        raise argparse.ArgumentTypeError("use native or a ratio from 0.33 to 1")
+    return value
+
+
+def play_fps(value):
+    """Parse the CrossArch frame cap. Zero is VODKA's uncapped setting."""
+    if value in ("uncapped", "0"):
+        return "0"
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", value) or int(value) > 1000:
+        raise argparse.ArgumentTypeError("use uncapped, 0 or a whole number from 1 to 1000")
+    return value
 
 
 def launch_output(option, configured):
+    if not option or option == "auto":
+        option = (configured or option or "").strip().lower()
+        if not option:
+            return None
+    if option == "auto":
+        width, height = native_display_size()
+        option = f"{width}x{height}"
+        if width > 7680 or height > 4320 or width * height > MAX_OUTPUT_PIXELS:
+            # Only auto can reduce an oversize request. Use whole multiples
+            # of the aspect ratio so neither the camera nor the HUD stretches.
+            divisor = math.gcd(width, height)
+            w, h = width // divisor, height // divisor
+            count = min(7680 // w, 4320 // h, math.isqrt(MAX_OUTPUT_PIXELS // (w * h)))
+            if w * count < 640 or h * count < 360:
+                raise ValueError(f"No supported size matches {option} exactly. Use --output WIDTHxHEIGHT.")
+            option = f"{w * count}x{h * count}"
+        print(f"Main display {width}x{height}, requesting {option}", flush=True)
+    if option == "qhd":
+        return "2560x1440"
     if option in OUTPUT_SIZES:
         return OUTPUT_SIZES[option]
-    if configured and configured.strip().lower() != "auto":
-        return configured
-    if option == "auto" or configured:
-        width, height = main_display_size()
-        output = display_output(width, height)
-        print(f"Main display {width}x{height}, selected output {output}", flush=True)
-        return output
-    return None
+    try:
+        return play_output(option)
+    except argparse.ArgumentTypeError as exc:
+        raise ValueError(f"Cannot use output {option!r}. {exc}") from exc
 
 
 def digest(path):
@@ -428,9 +501,9 @@ def main():
     parser.add_argument("--wine", help="CrossOver.app, Wine root or bin/wine")
     parser.add_argument("--gptk", help="GPTK redist/lib or a folder containing it")
     parser.add_argument("--console", choices=("series-s", "series-x"), help="console profile for this launch")
-    parser.add_argument("--output", choices=(*OUTPUT_SIZES, "auto"), help="4k defaults to 720p input. auto matches the main display aspect")
+    parser.add_argument("--output", type=play_output, help="720p, 1080p, qhd, 4k, WIDTHxHEIGHT or auto for the main display")
     parser.add_argument("--render-mode", choices=RENDER_SCALES, help="internal render scale for this launch")
-    parser.add_argument("--fps", choices=("20", "25", "30", "40", "60"), help="game FPS cap before frame generation")
+    parser.add_argument("--fps", type=play_fps, help="uncapped (default), 0 or a game FPS limit from 1 to 1000")
     parser.add_argument("--fsr4", choices=FSR4_MODES, help="replace MetalFX temporal upscaling with native FSR 4 for this launch")
     parser.add_argument("--fsr4-src", help="path to cloned pikandchute/fsr4-native-macos repository")
     intro = parser.add_mutually_exclusive_group()
@@ -569,6 +642,10 @@ def main():
         os.environ["LARP_RESOLUTION"] = output
     if args.render_mode:
         os.environ["LARP_UPSCALER_SCALE"] = RENDER_SCALES[args.render_mode]
+    elif args.output == "qhd" and not os.getenv("LARP_UPSCALER_SCALE"):
+        os.environ["LARP_UPSCALER_SCALE"] = "0.5"
+    elif args.output and args.output not in (*OUTPUT_SIZES, "qhd") and not os.getenv("LARP_UPSCALER_SCALE"):
+        os.environ["LARP_UPSCALER_SCALE"] = RENDER_SCALES["native"]
     elif args.output == "4k" and not os.getenv("LARP_UPSCALER_SCALE"):
         # Keep the same 1280x720 input as the default 1080p launch.
         os.environ["LARP_UPSCALER_SCALE"] = SERIES_S_SCALES["4k"]

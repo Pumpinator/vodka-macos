@@ -187,6 +187,17 @@ pub(crate) fn fit(
     fit_layout(outputs, prims, max_vertices, max_primitives, pack_enabled())
 }
 
+/// [`fit`] for outputs under the limit too, whatever the switch says: for a
+/// pair whose two stages are translated anew for each other to be smaller.
+pub(crate) fn fit_smallest(
+    outputs: &mut Vec<SigElement>,
+    prims: &mut Vec<SigElement>,
+    max_vertices: u32,
+    max_primitives: u32,
+) -> Option<(u32, u32)> {
+    fit_layout(outputs, prims, max_vertices, max_primitives, true)
+}
+
 fn fit_layout(
     outputs: &mut Vec<SigElement>,
     prims: &mut Vec<SigElement>,

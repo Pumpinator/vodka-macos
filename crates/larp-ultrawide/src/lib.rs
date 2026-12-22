@@ -40,7 +40,7 @@ pub struct Started {
 
 fn resolve_options(custom: Option<(u32, u32)>, ini: impl FnOnce() -> options::Options) -> options::Options {
     if let Some(res) = custom {
-        return options::Options { res: Some(res), hosted: true, ..Default::default() };
+        return patches::explicit_output(res);
     }
     let o = ini();
     options::Options { hosted: patches::host_covers(&o), ..o }
@@ -106,7 +106,7 @@ pub fn settle() -> bool {
 
 /// Whether the host can cover an explicit output with default patch options.
 pub fn host_covers_size(res: (u32, u32)) -> bool {
-    patches::host_covers(&options::Options { res: Some(res), ..Default::default() })
+    patches::host_covers(&patches::explicit_output(res))
 }
 
 /// The size the UI is laid out at for a `res` output with the default
@@ -114,16 +114,12 @@ pub fn host_covers_size(res: (u32, u32)) -> bool {
 /// UI plane's target is sized to:
 /// VODKA's back-buffer budget for a [`start_at`] `hosted` run makes room for it.
 pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
-    let o = options::Options {
-        res: Some(res),
-        ..Default::default()
-    };
-    patches::ui_size(&o).unwrap_or(res)
+    patches::ui_size(&patches::explicit_output(res)).unwrap_or(res)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{options, patches, resolve_options};
+    use super::{host_covers_size, options, patches, resolve_options, ui_size};
 
     #[test]
     fn toggle_path_is_hosted_while_preserving_ini_options() {
@@ -153,6 +149,22 @@ mod tests {
         });
         assert!(!resolved.hosted);
         assert_eq!(patches::ui_size(&resolved), Some((6400, 2700)));
+    }
+
+    #[test]
+    fn explicit_output_fits_the_hud_without_changing_the_picture() {
+        for size in [(1080, 1920), (4800, 3000), (5200, 1600), (7680, 1080), (800, 2160)] {
+            let o = resolve_options(Some(size), || unreachable!());
+            assert_eq!(o.res, Some(size));
+            assert!(host_covers_size(size));
+            let ui = ui_size(size);
+            assert_eq!(patches::ui_size(&o), Some(ui));
+            assert!(ui.0 >= size.0 && ui.1 >= size.1);
+            assert!(u64::from(ui.0) * u64::from(ui.1) <= 14_400_000);
+            assert!((ui.0 as i64 * size.1 as i64 - ui.1 as i64 * size.0 as i64).abs() <= i64::from(size.0.max(size.1)));
+        }
+        assert!(!host_covers_size((7680, 2160)));
+        assert_eq!(ui_size((3440, 1440)), (5160, 2160));
     }
 
     #[test]

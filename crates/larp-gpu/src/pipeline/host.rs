@@ -1469,6 +1469,40 @@ fn retry_lean(can_reduce: bool, error: &windows::core::Error) -> bool {
         && (can_reduce || INLINE_RETRY.replace(false))
 }
 
+/// The mesh and pixel code of one creation: each linked stage given, else
+/// its base translation.
+fn mesh_stages(
+    base: &[Option<Arc<[u8]>>],
+    mesh: Option<&Arc<[u8]>>,
+    pixel: Option<&Arc<[u8]>>,
+) -> [Option<Arc<[u8]>>; 2] {
+    [
+        mesh.or_else(|| base.first()?.as_ref()).cloned(),
+        pixel.or_else(|| base.get(1)?.as_ref()).cloned(),
+    ]
+}
+
+/// A different pipeline state can populate the pair cache after this state
+/// was warmed with its original stages. Outside loading, keep that warm PSO
+/// if the linked variant would need a fresh compilation.
+fn prefer_linked_mesh(loading: bool, required: bool, linked_warm: impl FnOnce() -> bool, base_warm: impl FnOnce() -> bool) -> bool {
+    loading || required || linked_warm() || !base_warm()
+}
+
+/// Makes a mesh pipeline with its linked stages (`make(true)`) if it has
+/// them. If that fails and `retry` allows it, makes it once more with the
+/// base pair (`make(false)`), whose result is final.
+fn linked_or_base<T>(
+    linked: bool,
+    make: impl Fn(bool) -> windows::core::Result<T>,
+    retry: impl FnOnce(&windows::core::Error) -> bool,
+) -> windows::core::Result<T> {
+    match make(linked) {
+        Err(e) if linked && retry(&e) => make(false),
+        made => made,
+    }
+}
+
 /// Logs a pipeline that gets no host pipeline, once per reason.
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<BuiltPipeline> {
     if super::inline_v2::trying_pair() {
@@ -2299,42 +2333,67 @@ impl HostPipeline {
             } else {
                 super::mesh_prune::pruned_mesh(ms, pixel, code_bytes(&base_ms), code_bytes(&base_ps), &shaders)
             };
-            let bytecode = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
-                pShaderBytecode: bytes.as_ptr().cast(),
-                BytecodeLength: bytes.len(),
-            };
-            let ms_code = linked.as_ref().map_or(base_ms, |pair| bytecode(&pair.mesh));
-            let ps_code = linked.as_ref().and_then(|pair| pair.pixel.as_deref()).map_or(base_ps, bytecode);
-            if super::mesh_prune::over_metal_limit(code_bytes(&ms_code), linked.is_some(), &shaders) {
+            let linked = linked.filter(|pair| {
+                let Some(ps) = pair.pixel.as_deref() else { return true };
+                let warm = |ms: &[u8], ps: &[u8]| {
+                    super::blobs::on_disk(&super::blobs::name("mesh triangles", &root_blob, &[ms, ps], &state))
+                };
+                prefer_linked_mesh(
+                    super::super::bulk_building(),
+                    larp_shader::emit::mesh_over_metal_limit(code_bytes(&base_ms)),
+                    || warm(&pair.mesh, ps),
+                    || warm(code_bytes(&base_ms), code_bytes(&base_ps)),
+                )
+            });
+            let submitted = linked.as_ref().map_or(code_bytes(&base_ms), |pair| &pair.mesh[..]);
+            if super::mesh_prune::over_metal_limit(submitted, linked.is_some(), &shaders) {
                 return if can_fallback { Self::build(shaders, Some(g), quad, true, lean) } else { None };
             }
-            // "triangles": the stream names its topology (`mesh_pipeline`).
-            let name = super::blobs::name(
-                "mesh triangles",
-                &root_blob,
-                &[code_bytes(&ms_code), code_bytes(&ps_code)],
-                &state,
-            );
-            // Before the host compiles it: a crash in the driver's compiler
-            // leaves this line without the "made" line after it.
-            tracing::trace!(?shaders, "host pipeline: creating");
-            let (pso, owner) = match shared_pso::build(
-                &name,
-                shaders,
-                || {
-                    // Match the linked bytes actually submitted, including a
-                    // pruned mesh whose pixel shader stayed unchanged.
-                    let ms = linked.as_ref().map(|pair| pair.mesh.clone()).or_else(|| dxils[0].clone());
-                    let ps = linked.as_ref().and_then(|pair| pair.pixel.clone())
-                        .or_else(|| dxils.get(1).cloned().flatten());
-                    shared_pso::Key::new(
+            let make = |use_linked: bool| {
+                let pair = linked.as_ref().filter(|_| use_linked);
+                // The driver, the blob's name and the shared key all take
+                // their code from here, so an attempt never mixes pairs.
+                let code = mesh_stages(&dxils, pair.map(|p| &p.mesh), pair.and_then(|p| p.pixel.as_ref()));
+                let bytecode = |stage: &Option<Arc<[u8]>>| {
+                    stage.as_deref().map_or(D3D12_SHADER_BYTECODE::default(), |bytes| D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: bytes.as_ptr().cast(),
+                        BytecodeLength: bytes.len(),
+                    })
+                };
+                let (ms_code, ps_code) = (bytecode(&code[0]), bytecode(&code[1]));
+                // "triangles": the stream names its topology (`mesh_pipeline`).
+                let name = super::blobs::name(
+                    "mesh triangles",
+                    &root_blob,
+                    &[code_bytes(&ms_code), code_bytes(&ps_code)],
+                    &state,
+                );
+                // Before the host compiles it: a crash in the driver's compiler
+                // leaves this line without the "made" line after it.
+                tracing::trace!(?shaders, use_linked, "host pipeline: creating");
+                shared_pso::build(
+                    &name,
+                    shaders,
+                    || shared_pso::Key::new(
                         host.device.as_raw() as usize, root.as_raw() as usize,
-                        &places, [ms, ps], g, sample_mask, depth_bounds, None,
-                    )
-                },
-                || mesh_pipeline(&host.device, &root, ms_code, ps_code, g, sample_mask, depth_bounds, &name),
-            ) {
-                Ok(pair) => pair,
+                        &places, code.clone(), g, sample_mask, depth_bounds, None,
+                    ),
+                    || mesh_pipeline(&host.device, &root, ms_code, ps_code, g, sample_mask, depth_bounds, &name),
+                )
+                .map(|(pso, owner)| (pso, owner, name))
+            };
+            let made = linked_or_base(linked.is_some(), make, |error| {
+                // Passed over is not a failure. A base over Metal's limit
+                // must never reach the host.
+                if super::blobs::passed_over() || larp_shader::emit::mesh_over_metal_limit(code_bytes(&base_ms)) {
+                    return false;
+                }
+                tracing::warn!(%error, ?shaders, "host mesh pipeline: refused with linked stages, made again without linking");
+                host.log_messages();
+                true
+            });
+            let (pso, owner, name) = match made {
+                Ok(made) => made,
                 Err(e) => return rejected("mesh", e),
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
@@ -3360,6 +3419,75 @@ pub(super) mod tests {
         assert!(retry_lean(true, &E_INVALIDARG.into()));
         assert!(!retry_lean(false, &E_INVALIDARG.into()));
         assert!(!retry_lean(true, &E_OUTOFMEMORY.into()));
+    }
+
+    #[test]
+    fn linked_mesh_prefers_the_warm_variant_when_the_choice_is_optional() {
+        assert!(!prefer_linked_mesh(false, false, || false, || true));
+        assert!(prefer_linked_mesh(false, false, || false, || false));
+        assert!(prefer_linked_mesh(false, false, || true, || unreachable!()));
+        assert!(prefer_linked_mesh(true, false, || unreachable!(), || unreachable!()));
+        assert!(prefer_linked_mesh(false, true, || unreachable!(), || unreachable!()));
+    }
+
+    #[test]
+    fn rejected_linked_mesh_retries_the_base_pair_once() {
+        use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
+        let run = |linked: bool, allowed: bool, linked_ok: bool, base_ok: bool| {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let made = linked_or_base(
+                linked,
+                |use_linked| {
+                    calls.borrow_mut().push(use_linked);
+                    match use_linked {
+                        true if !linked_ok => Err(E_FAIL.into()),
+                        false if !base_ok => Err(E_INVALIDARG.into()),
+                        _ => Ok(use_linked),
+                    }
+                },
+                |e| {
+                    assert_eq!(e.code(), E_FAIL);
+                    allowed
+                },
+            );
+            (made.map_err(|e| e.code()), calls.into_inner())
+        };
+        assert_eq!(run(true, true, true, true), (Ok(true), vec![true]));
+        assert_eq!(run(true, true, false, true), (Ok(false), vec![true, false]));
+        // The base's own error decides what the usual rejected path does.
+        assert_eq!(run(true, true, false, false), (Err(E_INVALIDARG), vec![true, false]));
+        // An oversized base, or a blob passed over, is never tried.
+        assert_eq!(run(true, false, false, true), (Err(E_FAIL), vec![true]));
+        // Without linked stages the base is made once, as before.
+        assert_eq!(run(false, true, true, false), (Err(E_INVALIDARG), vec![false]));
+    }
+
+    #[test]
+    fn linked_and_base_mesh_attempts_keep_separate_names_and_keys() {
+        let code = |byte: u8| Arc::<[u8]>::from([byte; 64]);
+        let base = [Some(code(1)), Some(code(2))];
+        let (mesh, pixel) = (code(3), code(4));
+        let g = GraphicsState::default();
+        let key = |stages: &[Option<Arc<[u8]>>; 2]| {
+            shared_pso::Key::new(1, 2, &[], stages.clone(), &g, u32::MAX, false, None)
+        };
+        let name = |stages: &[Option<Arc<[u8]>>; 2]| {
+            let bytes = |i: usize| stages[i].as_deref().unwrap_or(&[]);
+            blobs::name("mesh triangles", &[], &[bytes(0), bytes(1)], "")
+        };
+        let original = mesh_stages(&base, None, None);
+        assert_eq!(original, base);
+        let both = mesh_stages(&base, Some(&mesh), Some(&pixel));
+        assert_eq!(both, [Some(mesh.clone()), Some(pixel)]);
+        // A pruned mesh can keep its pixel stage's base translation.
+        let mesh_only = mesh_stages(&base, Some(&mesh), None);
+        assert_eq!(mesh_only, [Some(mesh.clone()), base[1].clone()]);
+        for linked in [&both, &mesh_only] {
+            assert!(key(linked) != key(&original));
+            assert_ne!(name(linked), name(&original));
+        }
+        // A depth-only mesh has no pixel stage in either attempt.
+        assert_eq!(mesh_stages(&base[..1], Some(&mesh), None), [Some(mesh), None]);
     }
 
     // hodenbaer's #1498 controls for TokyoMkt's #1043 (CGBJ/VIctory).

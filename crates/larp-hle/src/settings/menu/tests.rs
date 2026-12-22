@@ -1272,13 +1272,29 @@ fn macos_session_changes_are_live_and_reset_to_the_launch_preset() {
 }
 
 #[test]
-fn macos_session_keeps_low_memory_pins_and_unmatched_environment_choices() {
+fn macos_session_keeps_low_memory_pins_but_allows_a_custom_cap() {
+    if !isolated(&[]) { return }
     let mut s = menu_with_options();
     for (key, value) in [("frame_rate", 37.0), ("frame_generation", 0.0), ("upscaler_mode", 0.5)] {
         s.opts.iter_mut().find(|o| o.def.key == key).unwrap().env = Some((value.to_string(), value));
     }
     crate::settings::play_defaults(&mut s.opts, true);
-    for key in ["frame_rate", "frame_generation", "upscaler_mode"] {
+    let rate = option(&s, "frame_rate").unwrap();
+    assert_eq!(rate.written(), Some(37.0));
+    assert!(rate.env.is_none() && rate.session_default.is_some());
+    let fps = Item::Option("frame_rate");
+    let now = Instant::now();
+    assert!(!change::edit(&mut s, fps, Action::Step(1), now));
+    s.live = true;
+    select(&mut s, Tab::Display, fps);
+    assert!(change::edit(&mut s, fps, Action::Step(1), now));
+    assert!(change::flush(&mut s));
+    let rate = option(&s, "frame_rate").unwrap();
+    assert_eq!(rate.text(rate.queued.unwrap()), "40");
+    assert!(change::edit(&mut s, fps, Action::Reset, now));
+    let rate = option(&s, "frame_rate").unwrap();
+    assert_eq!(rate.text(rate.wanted), "37");
+    for key in ["frame_generation", "upscaler_mode"] {
         assert!(option(&s, key).unwrap().env.is_some());
         assert!(!change::edit(&mut s, Item::Option(key), Action::Step(1), Instant::now()));
     }

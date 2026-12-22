@@ -57,12 +57,13 @@ class Start(unittest.TestCase):
 
     def test_finder_and_shell_share_the_full_preset(self):
         expected = ["translator.py", "crossarch", "--thread-qos", "--output", "1080p",
-                    "--vsync", "--play", "--arm64ec", "--prewarm"]
+                    "--play", "--arm64ec", "--prewarm"]
         self.assertEqual(self.options(), expected)
         self.assertEqual(self.options(entry="Start VODKA.command"), expected)
         self.assertEqual(self.options("--play"), expected)
-        self.assertEqual(self.options("--play", "--no-vsync"), [a for a in expected if a != "--vsync"])
-        self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--vsync", "--play", "--arm64ec"])
+        self.assertEqual(self.options("--play", "--no-vsync"), expected)
+        self.assertEqual(self.options("--play", "--vsync"), expected[:5] + ["--vsync"] + expected[5:])
+        self.assertEqual(self.options("--play", "--4k"), expected[:4] + ["4k", "--play", "--arm64ec"])
 
     def test_selective_skips_only_full_prewarm_and_keeps_the_launch_guard(self):
         full = self.options("--play")
@@ -111,6 +112,20 @@ class Start(unittest.TestCase):
         self.assertEqual(self.invoke("--benchmark", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
         self.assertEqual(self.invoke("--benchmark", FAKE_VERSION="26.5").returncode, 1)
 
+    def test_uncapped_series_s_play_and_profile(self):
+        for mode in (["--play"], ["--benchmark", "--rush-hour"]):
+            opts = self.options(*mode, "--series-s", "--ram-profile", "16", "--draw-distance", "70")
+            self.assertEqual(opts[opts.index("--draw-distance") + 1], "70")
+            self.assertIn("--series-s", opts)
+            self.assertNotIn("--vsync", opts)
+            self.assertNotIn("--series-x", opts)
+            self.assertEqual(opts[opts.index("--ram-profile") + 1], "16")
+            self.assertEqual(opts[opts.index("--output") + 1], "1080p")
+        for conflict in (["--series-x"], ["--4k"], ["--framegen"],
+                         ["--low-memory"], ["--ram-profile", "unknown"], ["--draw-distance", "0"]):
+            self.assertEqual(self.invoke("--play", "--series-s", *conflict).returncode, 2)
+        self.assertEqual(self.invoke("--play", "--ram-profile", "16").returncode, 2)
+
     def test_series_s_memory_and_output_controls(self):
         opts = self.options("--play", "--low-memory", "--selective")
         self.assertIn("--low-memory", opts)
@@ -118,8 +133,7 @@ class Start(unittest.TestCase):
         opts = self.options("--play", "--qhd", "--no-framegen")
         self.assertIn("--no-framegen", opts)
         self.assertEqual(opts[opts.index("--output") + 1], "qhd")
-        for flags in (["--series-x", "--low-memory"], ["--4k", "--low-memory"],
-                      ["--qhd", "--low-memory"], ["--no-framegen", "--probe"]):
+        for flags in (["--series-x", "--low-memory"], ["--no-framegen", "--probe"]):
             self.assertEqual(self.invoke("--play", *flags).returncode, 2)
 
     def test_play_display_overrides(self):
@@ -128,12 +142,59 @@ class Start(unittest.TestCase):
             self.assertIn("--borderless", opts)
             self.assertEqual(opts[opts.index("--fps") + 1], "40")
             self.assertIn("--prewarm", opts)
-        for flags in (["--fps"], ["--fps", "55"], ["--fps", "30", "--check"], ["--probe", "--borderless"]):
+        for flags in (["--fps"], ["--fps", "1001"], ["--fps", "30", "--check"], ["--probe", "--borderless"]):
             self.assertEqual(self.invoke("--play", *flags).returncode, 2)
+
+    def test_custom_output_scale_and_fps_reach_every_play_preset(self):
+        for series in ([], ["--series-s"], ["--series-x"]):
+            for size in ("3440x1440", "1080x1920", "auto", "720p", "1080p", "qhd", "4k"):
+                opts = self.options("--play", *series, "--output", size)
+                self.assertEqual(opts[opts.index("--output") + 1], size)
+                self.assertEqual(opts.count("--output"), 1)
+                self.assertNotIn("--render-scale", opts)
+                self.assertNotIn("--fps", opts)
+                self.assertNotIn("--vsync", opts)
+            for scale in ("native", "1", "1.0", "0.33", "0.5", "0.66666667"):
+                opts = self.options("--play", *series, "--output", "5120x1440", "--render-scale", scale)
+                self.assertEqual(opts[opts.index("--render-scale") + 1], scale)
+            for value, cap in (("uncapped", "0"), ("0", "0"), ("1", "1"), ("144", "144"), ("1000", "1000")):
+                opts = self.options("--play", *series, "--fps", value)
+                self.assertEqual(opts[opts.index("--fps") + 1], cap)
+                self.assertNotIn("--vsync", opts)
+                self.assertIn("--vsync", self.options("--play", *series, "--fps", value, "--vsync"))
+                self.assertNotIn("--vsync", self.options("--play", *series, "--fps", value, "--no-vsync"))
+
+    def test_invalid_play_values_and_conflicts_stop_before_setup(self):
+        for flags in (["--output"], ["--output", ""], ["--output", "1080"], ["--output", "0x1080"],
+                      ["--output", "1920x"], ["--output", "x1080"], ["--output", "1920x1080x2"],
+                      ["--output", "1920X1080"], ["--output", "-1920x1080"], ["--output", "16385x1080"],
+                      ["--output", "999999999999x1080"], ["--output", "1440p"],
+                      ["--render-scale"], ["--render-scale", "0.32"], ["--render-scale", "0.3"],
+                      ["--render-scale", "1.1"], ["--render-scale", "0."], ["--render-scale", "67%"],
+                      ["--render-scale", "nan"], ["--fps", ""], ["--fps", "-1"], ["--fps", "59.94"],
+                      ["--fps", "off"], ["--output", "3440x1440", "--4k"], ["--qhd", "--output", "1080p"],
+                      ["--series-x", "--1440p", "--output", "3440x1440"],
+                      ["--output", "5120x2880"], ["--output", "639x1080"], ["--output", "640x4321"], ["--check", "--output", "auto"],
+                      ["--probe", "--render-scale", "native"], ["--check", "--vsync"]):
+            with self.subTest(flags=flags):
+                result = self.invoke("--play", *flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertTrue(result.stderr.strip())
+                self.assertNotIn("setup.py", result.stdout)
+
+    def test_benchmarks_reject_custom_play_switches_before_setup(self):
+        for mode in ([], ["--rush-hour"], ["--rush-hour", "--series-s"]):
+            for flags in (["--output", "3440x1440"], ["--output=auto"], ["--render-scale", "native"],
+                          ["--fps", "uncapped"], ["--fps=60"]):
+                with self.subTest(mode=mode, flags=flags):
+                    result = self.invoke("--benchmark", *mode, *flags)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(flags[0].split("=")[0], result.stderr)
+                    self.assertNotIn("setup.py", result.stdout)
 
     def test_native_series_x_is_explicit(self):
         self.assertEqual(self.options("--play", "--series-x"), [
-            "translator.py", "crossarch", "--thread-qos", "--output", "1080p", "--vsync",
+            "translator.py", "crossarch", "--thread-qos", "--output", "1080p",
             "--play", "--arm64ec", "--series-x", "--prewarm"])
         self.assertNotIn("--prewarm", self.options("--play", "--series-x", "--selective"))
         for flags in (("--4k",), ("--check",), ("--fsr4", "full-rg")):
@@ -146,6 +207,9 @@ class Start(unittest.TestCase):
             help_text = self.invoke(*args)
             self.assertEqual(help_text.returncode, 0)
             self.assertIn("--setup-crossarch", help_text.stdout)
+            for option in ("--output auto|720p|1080p|qhd|4k|WIDTHxHEIGHT", "--render-scale native|0.33..1",
+                           "--fps uncapped|0|1..1000"):
+                self.assertIn(option, help_text.stdout)
             self.assertNotIn("setup.py", help_text.stdout)
         for flag in ("--check", "--probe"):
             result = self.invoke("--play", flag)
@@ -189,7 +253,7 @@ class Start(unittest.TestCase):
                           "os.environ['VODKA_FSR4_SRC'], *sys.argv[1:]]))")
         self.assertEqual(self.options("--play", "--fsr4", "full-rg", "--fsr4-src", "/a b/source"),
                          ["full-rg", "/a b/source", "crossarch", "--thread-qos", "--output", "1080p",
-                          "--vsync", "--play", "--arm64ec", "--prewarm"])
+                          "--play", "--arm64ec", "--prewarm"])
         self.assertEqual(self.invoke("--play", "--fsr4").returncode, 2)
         self.assertEqual(self.invoke("--play", "--fsr4", "invalid").returncode, 2)
 

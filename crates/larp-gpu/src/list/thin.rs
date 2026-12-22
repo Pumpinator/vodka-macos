@@ -2846,6 +2846,8 @@ impl Recording {
         let mut timing = None;
         let mut back: This = std::ptr::null();
         loop {
+            // `need_back`: there is no list of ours yet; with the recording
+            // whose list this one goes into, if it is placed behind another.
             let (chunk, wake_done, need_back) = {
                 let mut inner = held(&self.inner);
                 if let Some((done_chunk, closed)) = prev.take() {
@@ -2899,7 +2901,7 @@ impl Recording {
                             // (A placed recording is closed: nothing follows its CLOSE.)
                             return Some(next);
                         }
-                        (next_chunk?, false, false)
+                        (next_chunk?, false, None)
                     } else {
                         completed += 1;
                         // When a burst starts mid-recording, return excess
@@ -2944,7 +2946,7 @@ impl Recording {
                             }
                             return None;
                         }
-                        (next_chunk.unwrap(), wake, false)
+                        (next_chunk.unwrap(), wake, None)
                     }
                 } else {
                     let Some(chunk) = inner.next_chunk() else {
@@ -2964,7 +2966,10 @@ impl Recording {
                     if existing_back != 0 {
                         back = existing_back as This;
                     }
-                    (chunk, false, existing_back == 0)
+                    // The carrier is settled before a thread can have this
+                    // recording ([`Batch::place`], [`Self::pass_carrier`]):
+                    // taken with the chunk, under the one lock.
+                    (chunk, false, (existing_back == 0).then(|| inner.carrier.clone()))
                 }
             };
             if wake_done {
@@ -2972,10 +2977,9 @@ impl Recording {
             }
             // Allocate/pop the host back-list off `self.inner` so recording and
             // submitting threads never stall behind `BACKS` or `CreateCommandList`.
-            if need_back {
+            if let Some(carrier) = need_back {
                 // Behind another recording in its list ([`carriers`]): that
                 // one's, which this recording names and does not own.
-                let carrier = held(&self.inner).carrier.clone();
                 let b = match carrier {
                     Some(head) => {
                         self.appended.store(true, Release);
@@ -10280,6 +10284,62 @@ mod carrier_tests {
         out.truncate(cursor.written);
         assert_eq!(out, [back, recs[3].back()]);
         assert_ne!(recs[3].back(), back);
+    }
+
+    #[test]
+    fn a_first_slice_without_a_carrier_opens_and_owns_its_list() {
+        let rec = held_recording(1);
+        assert!(rec.claim() && rec.run(false).is_none() && rec.done());
+        assert!(!rec.back().is_null() && !rec.appended.load(Acquire));
+        let back = rec.back() as usize;
+        assert_eq!(held(&rec.inner).back, back);
+    }
+
+    #[test]
+    fn a_first_slice_goes_into_its_carrier_and_a_later_one_goes_on_there() {
+        let head = held_recording(1);
+        // Its close leaves the list open for the follower.
+        head.continues.store(true, Release);
+        assert!(head.claim() && head.run(false).is_none() && head.done());
+
+        let mut front = Front::default();
+        front.begin(0, NULL);
+        let follower = front.recording.clone().unwrap();
+        {
+            let mut inner = held(&follower.inner);
+            inner.carrier = Some(head.clone());
+            // (Taken already: no hand-over queues it.)
+            inner.scheduled = true;
+        }
+        let in_the_heads_list = || {
+            assert_eq!(follower.back(), head.back());
+            assert!(follower.appended.load(Acquire));
+            assert_eq!(held(&follower.inner).back, 0, "named, not owned");
+        };
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        front.hand_over();
+        assert!(follower.run(false).is_none() && !follower.done());
+        in_the_heads_list();
+        // The next slice finds no list of its own again: the same carrier's.
+        held(&follower.inner).scheduled = true;
+        front.put([plain_op::DRAW, 3, 1, 0, 0]);
+        front.close_holding(None);
+        assert!(follower.run(false).is_none() && follower.done());
+        in_the_heads_list();
+        let back = head.back() as usize;
+        assert_eq!(held(&head.inner).back, back);
+    }
+
+    #[test]
+    fn a_recording_with_a_list_of_its_own_never_takes_its_carriers() {
+        let other = Arc::new(Recording::new(0));
+        let rec = held_recording(1);
+        let _back = CpuBack::attach(&rec);
+        let own = rec.back();
+        held(&rec.inner).carrier = Some(other.clone());
+        assert!(rec.claim() && rec.run(false).is_none() && rec.done());
+        assert_eq!(rec.back(), own);
+        assert!(!rec.appended.load(Acquire) && other.back().is_null());
     }
 
     #[test]

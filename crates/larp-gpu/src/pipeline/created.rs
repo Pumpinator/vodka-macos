@@ -45,6 +45,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -63,7 +64,7 @@ const QUADS_FILE: &str = "quad-pipelines.txt";
 /// The keys of the pipelines actually drawn in earlier runs, a line each, so
 /// the next launch preloads them into RAM during startup (`make::listed`).
 const DRAWN_FILE: &str = "drawn-pipelines.txt";
-/// Subset of actual draws that blocked a frame for at least half a second.
+/// Previously drawn pipelines that incurred a long wait or delayed a slow frame.
 /// Used only to rank predictions. This list never establishes a cache hit.
 const HITCH_FILE: &str = "macos-hitch-pipelines.txt";
 // Creation order can be months older than the last hitch. Keep this small
@@ -207,6 +208,7 @@ struct Noted {
     fresh_drawn: Vec<String>,
     fresh_hitches: HashSet<String>,
     recent_depth: Vec<String>,
+    short_depth: Vec<(Instant, String)>,
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
@@ -270,19 +272,60 @@ pub(super) fn hitches() -> HashSet<String> {
     read_keys(&dir.join(HITCH_FILE))
 }
 
-/// Only called after a successful slow first use. Do no file work on
-/// the list translator, and collapse workers waiting on the same draw.
-pub(super) fn note_recent_depth(key: &str) {
-    if super::blobs::dir().is_none() {
-        return;
-    }
-    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
-    let recent = &mut noted.get_or_insert_with(Noted::default).recent_depth;
+fn remember_depth(recent: &mut Vec<String>, key: &str) {
     if !recent.iter().any(|k| k == key) {
         if recent.len() == RECENT_LIMIT {
             recent.remove(0);
         }
         recent.push(key.to_owned());
+    }
+}
+
+// Only successful, exact draws waiting at least 50 ms reach this path.
+// A 228 ms material wait produced a 273 ms frame. In another frame two
+// different waits of 81 and 66 ms both missed the 100 ms history cutoff.
+// Retain a bounded set of completion times until presentation can confirm
+// the hitch. Never add wait times across overlapping recording workers.
+pub(super) fn note_depth_wait(key: &str, recent: bool, short: Option<Instant>) {
+    if super::blobs::dir().is_none() {
+        return;
+    }
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    let noted = noted.get_or_insert_with(Noted::default);
+    if recent {
+        remember_depth(&mut noted.recent_depth, key);
+    }
+    if let Some(ended) = short {
+        if noted.short_depth.len() >= 32 {
+            noted.short_depth.remove(0);
+        }
+        noted.short_depth.push((ended, key.to_owned()));
+    }
+}
+
+impl Noted {
+    fn confirm_depth(&mut self, before: Instant, now: Instant) -> bool {
+        let mut matched = false;
+        self.short_depth.retain(|(at, key)| {
+            if before < *at && *at <= now {
+                self.fresh_hitches.insert(key.clone());
+                remember_depth(&mut self.recent_depth, key);
+                matched = true;
+            }
+            *at > now
+        });
+        matched
+    }
+}
+
+// Never wait for a worker or the cache writer on the presentation path.
+// An overlooked hint only affects next launch's prewarm order.
+pub(super) fn confirm_depth_frame(before: Instant, now: Instant) {
+    if let Ok(mut guard) = NOTED.try_lock()
+        && let Some(noted) = guard.as_mut()
+        && noted.confirm_depth(before, now)
+    {
+        super::blobs::note_slow_draw();
     }
 }
 
@@ -1647,6 +1690,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path)?, format!("{one}\n{two}\n{one}\n"));
         assert_eq!(read_keys(&path), HashSet::from([one, two]));
         std::fs::remove_file(path)
+    }
+
+    #[test]
+    fn recent_depth_confirms_only_waits_finishing_in_the_slow_frame() {
+        use std::time::Duration;
+        let before = Instant::now();
+        let at = |ms| before + Duration::from_millis(ms);
+        let mut noted = Noted::default();
+        for (ms, key) in [(0, "stale"), (81, "first"), (82, "first"),
+            (147, "second"), (300, "future"), (252, "end")] {
+            noted.short_depth.push((at(ms), key.to_owned()));
+        }
+        assert!(noted.confirm_depth(before, at(252)));
+        assert_eq!(noted.recent_depth, ["first", "second", "end"]);
+        assert_eq!(noted.fresh_hitches.len(), 3);
+        assert!(noted.recent_depth.iter().all(|k| noted.fresh_hitches.contains(k)));
+        assert_eq!(noted.short_depth, [(at(300), "future".to_owned())]);
+        assert!(!noted.confirm_depth(at(252), at(299)));
+        assert!(!noted.confirm_depth(at(300), at(601)));
+        assert!(noted.short_depth.is_empty());
     }
 
     #[test]

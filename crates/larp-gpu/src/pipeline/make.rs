@@ -1312,30 +1312,29 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let mac_sync = larp_core::host::on_macos() && wait_all_graphics();
         wait_for_worker(p, frame, started, worker_wait_limit(p, startup, mac_sync));
     }
-    let waited = started.elapsed();
+    let ended = Instant::now();
+    let waited = ended.duration_since(started);
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
         if !p.computes() { first_use::record(p, frame, waited); }
         // A window close can bypass the title's final cache save. Preserve
         // the exact key already recorded by ready() for the next launch.
         if larp_core::host::on_macos() && !p.computes() && !p.lasting() && !bulk_building() {
-            let depth = adaptive::depth_replay(std::env::var("LARP_MACOS_HITCH_REPLAY").ok().as_deref());
-            let long_wait = waited >= adaptive::hitch_threshold(depth);
-            let mesh_pixel = matches!(p.shaders.as_slice(), [m, s] if m.stage == "mesh" && s.stage == "pixel");
-            if p.base.is_none()
-                && matches!(p.made.get(), Some(Some(_)))
-                && p.graphics.as_deref().is_some_and(|g| {
-                    adaptive::record_depth_stall(g, depth)
-                        || adaptive::exact_material_stall(g, depth, mesh_pixel, long_wait)
-                })
+            if p.base.is_none() && matches!(p.made.get(), Some(Some(_)))
+                && let Some(g) = p.graphics.as_deref()
             {
-                if long_wait {
-                    super::created::note_hitch(p.key());
-                }
-                // Several sub-250 ms waits can delay one frame. Only the
-                // opt-in depth reader uses these exact, successful draws.
-                if depth && waited >= Duration::from_millis(100) {
-                    super::created::note_recent_depth(p.key());
+                let depth = adaptive::HitchReplay::current().depth();
+                let mesh_pixel = matches!(p.shaders.as_slice(), [m, s] if m.stage == "mesh" && s.stage == "pixel");
+                let material = adaptive::material_depth(g, depth, mesh_pixel);
+                if adaptive::record_depth_stall(g, depth) || material {
+                    let long = waited >= adaptive::hitch_threshold(depth);
+                    if long {
+                        super::created::note_hitch(p.key());
+                    }
+                    if depth {
+                        let recent = long || (!material && waited >= Duration::from_millis(100));
+                        super::created::note_depth_wait(p.key(), recent, (!long).then_some(ended));
+                    }
                 }
             }
             super::blobs::note_slow_draw();
@@ -2382,7 +2381,7 @@ pub fn wait_until_all_made() {
     set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
     let mut predicted = adaptive::prepare();
-    let overlap = predicted > 0 && adaptive::overlap_loading();
+    let overlap = adaptive::needs_tail(predicted) && adaptive::overlap_loading();
     loop {
         let extra = if predicted > 0 && !overlap { adaptive::fill_loading_slots(began) } else { 0 };
         predicted += extra;

@@ -29,12 +29,16 @@ fn override_value(s: &Setting, text: &str) -> Option<f64> {
     let num = || t.parse::<f64>().ok();
     match s.target {
         Target::UpscalerScale => num().filter(|v| (0.33..=1.0).contains(v)),
+        Target::Field { .. } if s.key == "frame_rate" => larp_hle::settings::requested_frame_rate(t),
         Target::Field { .. } => t
             .parse::<u32>()
             .ok()
             .filter(|v| (1..=1000).contains(v))
             .map(f64::from),
-        Target::OutputSize { .. } => settings::output_choice(t).map(|(w, h)| settings::size(w, h)),
+        Target::OutputSize { .. } => larp_hle::settings::requested_output(t)
+            .ok()
+            .flatten()
+            .map(|(w, h)| settings::size(w, h)),
         Target::Upscaler | Target::FrameGenerator => match t {
             "0" | "3" if s.target == Target::Upscaler => num(),
             "1" | "2" => num(),
@@ -108,6 +112,29 @@ fn numeric_nis_override_matches_named_sharpener() {
     let numeric = resolve("2");
     assert_eq!(numeric.fields["overrides"], resolve("nis").fields["overrides"]);
     assert_ne!(numeric.fields["overrides"], "[]");
+}
+
+#[test]
+fn evidence_records_the_same_output_size_the_title_is_given() {
+    for text in ["2560x1440", "3440x1440", "3441x1440", "7680x4320", "auto"] {
+        let resolved = Settings::resolve("", Console::SeriesX, |key| {
+            (key == "LARP_RESOLUTION").then(|| text.to_owned())
+        })
+        .unwrap();
+        let given = larp_hle::settings::requested_output(text).ok().flatten();
+        assert_eq!(resolved.size, given, "{text}");
+    }
+}
+
+#[test]
+fn evidence_records_the_effective_frame_cap_over_a_saved_value() {
+    for text in ["0", "97", "1001"] {
+        let resolved = Settings::resolve("frame_rate = 30", Console::SeriesX, |key| {
+            (key == "LARP_FRAME_RATE").then(|| text.to_owned())
+        }).unwrap();
+        let expected = larp_hle::settings::requested_frame_rate(text).unwrap_or(30.0) as u32;
+        assert_eq!(resolved.fields["frameCap"], expected.to_string());
+    }
 }
 
 #[test]

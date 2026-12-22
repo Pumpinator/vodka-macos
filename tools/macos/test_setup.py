@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import setup
 
@@ -86,20 +86,60 @@ class Paths(unittest.TestCase):
             choose.assert_not_called()
 
     def test_auto_display_handles_retina_and_keeps_explicit_resolutions(self):
-        for size, expected in [
-            ((1512, 982), "3024x1964"), ((3024, 1964), "3024x1964"),
-            ((1728, 1117), "3456x2234"), ((3456, 2234), "3456x2234"),
-            ((2560, 1600), "1920x1200"), ((3840, 2160), "1920x1080"),
-            ((0, 0), "1920x1080"), ((1024, 768), "1920x1080"),
-        ]:
-            self.assertEqual(setup.display_output(*size), expected)
-        with patch.object(setup, "main_display_size", return_value=(1512, 982)) as detect:
+        with patch.object(setup, "native_display_size", return_value=(3024, 1964)) as detect:
             self.assertIsNone(setup.launch_output(None, None))
             self.assertEqual(setup.launch_output("auto", "1920x1080"), "1920x1080")
             self.assertEqual(setup.launch_output("1080p", "auto"), "1920x1080")
             detect.assert_not_called()
             self.assertEqual(setup.launch_output("auto", None), "3024x1964")
             self.assertEqual(setup.launch_output(None, "auto"), "3024x1964")
+
+    def test_play_parsers_accept_exact_values_and_reject_mistakes(self):
+        for parse, accepted, rejected in (
+            (setup.play_output, {"auto": "auto", "qhd": "qhd", "4k": "4k", "3440x1440": "3440x1440",
+                                 "1080x1920": "1080x1920", "640x360": "640x360", "7680x1080": "7680x1080"},
+             ("", "1080", "0x1080", "1920x", "1920X1080", "1920x1080x2", "7681x1080", "639x720", "1080x359", "1080x4321", "-1x720", "1920x1080\n")),
+            (setup.play_scale, {"native": "1.0", "1": "1.0", "1.0": "1.0", "0.33": "0.33", "0.5": "0.5"},
+             ("", "0", "0.32", "0.3", "1.1", "nan", "67%", "-0.5", "0.")),
+            (setup.play_fps, {"uncapped": "0", "0": "0", "1": "1", "144": "144", "1000": "1000"},
+             ("", "-1", "1001", "59.94", "off", "060")),
+        ):
+            for value, expected in accepted.items():
+                with self.subTest(parser=parse.__name__, value=value):
+                    self.assertEqual(parse(value), expected)
+            for value in rejected:
+                with self.subTest(parser=parse.__name__, value=value), \
+                     self.assertRaises(setup.argparse.ArgumentTypeError):
+                    parse(value)
+
+    def test_auto_preserves_5k_aspect_but_explicit_sizes_never_shrink(self):
+        with patch.object(setup, "native_display_size", return_value=(5120, 2880)):
+            self.assertEqual(setup.launch_output("auto", None), "5056x2844")
+        with self.assertRaisesRegex(ValueError, "pixel budget"):
+            setup.launch_output("5120x2880", None)
+        self.assertEqual(setup.launch_output("4800x3000", None), "4800x3000")
+
+    def test_native_display_size_prefers_panel_pixels_and_never_guesses(self):
+        # Mode 1 is a scaled desktop, 2 is the panel and 3 is its area below the notch.
+        sizes = {1: (3600, 2338), 2: (3024, 1964), 3: (3024, 1890)}
+        for native, current, expected in (((2, 3), 1, (3024, 1964)), ((), 1, (3600, 2338)), ((), None, None)):
+            cg, cf = MagicMock(), MagicMock()
+            cg.CGDisplayCopyAllDisplayModes.return_value = 10
+            cg.CGDisplayCopyDisplayMode.return_value = current
+            cg.CGDisplayModeGetIOFlags.side_effect = lambda mode: 0x02000000 if mode in native else 3
+            cg.CGDisplayModeGetPixelWidth.side_effect = lambda mode: sizes[mode][0]
+            cg.CGDisplayModeGetPixelHeight.side_effect = lambda mode: sizes[mode][1]
+            cf.CFArrayGetCount.return_value = len(sizes)
+            cf.CFArrayGetValueAtIndex.side_effect = lambda modes, i: i + 1
+            with self.subTest(native=native, current=current), patch("ctypes.CDLL", side_effect=[cg, cf]):
+                if expected:
+                    self.assertEqual(setup.native_display_size(), expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "--output WIDTHxHEIGHT"):
+                        setup.native_display_size()
+                cf.CFRelease.assert_any_call(10)
+        with patch("ctypes.CDLL", side_effect=OSError), self.assertRaisesRegex(ValueError, "main display"):
+            setup.native_display_size()
 
     def test_graphics_choices_apply_to_one_launch(self):
         for args, console, env_scale, scale, fps in (
@@ -110,6 +150,8 @@ class Paths(unittest.TestCase):
             (["--skip-intro"], [], "0.8", "0.8", "40"),
             (["--no-quick-start"], [], "0.8", "0.8", "40"),
             (["--output", "auto"], [], "0.8", "0.8", "40"),
+            (["--output", "3016x1777", "--fps", "uncapped"], [], None, "1.0", "0"),
+            (["--output", "qhd", "--fps", "97"], [], None, "0.5", "97"),
             (["--quick-start", "--output", "720p"], [], "0.8", "1.0", "40"),
             (["--output", "1080p", "--render-mode", "native"], [], "0.8", "1.0", "40"),
             (["--quick-start", "--output", "4k", "--console", "series-s"], ["--console", "series-s"], None, "0.33333334", "40"),
@@ -141,7 +183,7 @@ class Paths(unittest.TestCase):
                 self.assertEqual(setup.os.getenv("LARP_MACOS_QUICK_START"), None if manual else "1")
                 self.assertEqual(setup.os.getenv("LARP_MACOS_OVERLAP_PREWARM"), None if manual else "extended")
                 self.assertEqual(setup.os.environ["LARP_UPSCALER_SCALE"], scale)
-                sizes = {"720p": "1280x720", "1080p": "1920x1080", "4k": "3840x2160"}
+                sizes = {"3016x1777": "3016x1777", "720p": "1280x720", "1080p": "1920x1080", "4k": "3840x2160"}
                 expected = next((size for name, size in sizes.items() if name in args), "2560x1440")
                 self.assertEqual(setup.os.environ["LARP_RESOLUTION"], expected)
                 self.assertEqual(setup.os.environ["LARP_FRAME_RATE"], fps)
@@ -197,7 +239,7 @@ class Paths(unittest.TestCase):
                 build.assert_called_once_with(["sh", "tools/macos/build.sh"], check=True)
                 build.reset_mock()
                 require.reset_mock()
-                binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
+                binary.write_bytes(b"VODKA_PLAY_PRESET macOS display controls v2 VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC")
                 binary.chmod(0o755)
                 setup.main()
                 native.assert_not_called()
@@ -209,7 +251,7 @@ class Paths(unittest.TestCase):
             host.assert_called_once()
             build.assert_not_called()
             native.assert_called_once()
-            binary.write_bytes(b"VODKA_PLAY_PRESET VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC ARM64EC host executable, x64 guest hooks")
+            binary.write_bytes(b"VODKA_PLAY_PRESET macOS display controls v2 VODKA_COMPARE_TRANSLATOR VODKA_ARM64EC ARM64EC host executable, x64 guest hooks")
             setup.main()
             require.assert_called_with(False, build=False)
             self.assertEqual(native.call_count, 2)

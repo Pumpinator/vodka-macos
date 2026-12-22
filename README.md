@@ -34,8 +34,8 @@ or CrossOver Preview for this path.
 
 **Next time**, double-click the same file. Your game selection, tools, saves
 and shader cache are reused. On CrossArch the preset is Series S, 720p upscaled to
-1080p, VSync, hardware ray tracing, MetalFX 2× frame generation and full
-prewarming. VODKA skips the intro and confirms Player A once.
+1080p, hardware ray tracing, MetalFX 2× frame generation and full
+prewarming. Play starts uncapped with VSync off. VODKA skips the intro and confirms Player A once.
 
 **If Finder won't run the file**, open Terminal, type `sh` followed by a
 space, drag **start-macos.sh** from the extracted folder into Terminal
@@ -59,12 +59,24 @@ Run these from the VODKA folder. Close the game before changing setup.
 | Select a different game folder | `./start-macos.sh --setup-crossarch --choose` |
 | Drag a path into Terminal if the picker fails | `./start-macos.sh --setup-crossarch --manual` |
 | Test Wine, CrossArch and the GPU after setup | `./start-macos.sh --play --probe` |
-| Try [Series X at native 1080p](docs/macos.md#series-x-at-native-1080p) with hardware RT, a 30 FPS cap and frame generation off | `./start-macos.sh --play --series-x` |
+| Try [Series X at native 1080p](docs/macos.md#series-x-at-native-1080p) with hardware RT and frame generation off | `./start-macos.sh --play --series-x` |
+| Play [uncapped Series S](#series-s-memory-profiles) at 720p → 1080p with hardware RT and no frame generation | `./start-macos.sh --play --series-s --ram-profile auto` |
 | Try Series S on a 16 GB Mac with a smaller GPU budget and frame generation off | `./start-macos.sh --play --low-memory` |
 | Request 2560×1440 output from 1280×720 on Series S | `./start-macos.sh --play --qhd` |
+| Match the main display within the GPU budget | `./start-macos.sh --play --output auto` |
+| Use a custom 16:10 output at native resolution | `./start-macos.sh --play --series-x --output 2560x1600` |
+| Use half resolution on each axis for ultrawide and request a 45 FPS limit | `./start-macos.sh --play --series-s --output 3440x1440 --render-scale 0.5 --fps 45` |
 | Use a 40 FPS cap and borderless fullscreen | `./start-macos.sh --play --fps 40 --borderless` |
 | Start sooner with selective shader loading | `./start-macos.sh --play --selective` |
 | Use the x64 host without the native DLL once | `./start-macos.sh --play --no-arm64ec` |
+
+**Custom display settings** apply to this launch. Use `--output WIDTHxHEIGHT`
+or `--output auto` for native rendering. Set `--render-scale` from `0.33` to
+`1` to change the internal resolution independently. Use `--fps uncapped`
+(or `--fps 0`) or choose a whole number from 1 to 1000. This controls game
+frames before interpolation. Use `--vsync` to sync to the display. See
+[display limits and F10](docs/macos.md#custom-output-and-frame-rate).
+The benchmark keeps its own fixed settings.
 
 **Already have MetalSharp Wine?** Put the complete signed
 [ARM64 app](https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip)
@@ -110,6 +122,48 @@ the selected profile even when the shared executable has a Series X build label.
 
 Add `--name default` to reuse the frozen save from an existing recording.
 The recording itself stays unchanged.
+
+### Series S memory profiles
+
+To play with your own save, run
+`./start-macos.sh --play --series-s --ram-profile auto`. For a private
+Rush Hour copy, use
+`./start-macos.sh --benchmark --rush-hour --series-s --ram-profile auto`.
+Both use CrossArch and ARM64EC, MetalFX at 1280×720 → 1920×1080 and
+hardware ray tracing, with the FPS limit, VSync and frame generation off.
+Ordinary `--play` keeps its existing settings.
+
+Replace `auto` with a profile below to try it on any supported Apple silicon
+Mac. Omit `--ram-profile` to use `full`. Automatic selection uses installed
+unified memory, so Macs with the same chip can select different profiles.
+
+| Profile | Auto selection | GPU budget | Streaming target | Reusable mip cache |
+| --- | --- | ---: | ---: | ---: |
+| `16` | Below 24 GiB | 8 GiB | 2 GiB | 96 MiB |
+| `24` | 24 to under 32 GiB | 12 GiB | 3 GiB | 192 MiB |
+| `full` | 32 GiB or more | System | Standard | Adaptive |
+
+These are experimental budgets. The `16` profile still peaked at 18.42 GiB
+in a 150-second test on a 48 GB M5 Pro. We have not verified it on a
+16 GB Mac. All three profiles require a GPU with hardware ray tracing.
+The driver can impose a smaller GPU budget. Required loads still have
+access to the native streaming pool.
+Smaller targets can reduce texture or geometry detail, and smaller caches
+can increase reloads. Total memory also includes the game, Wine and
+pipelines. A profile name does not guarantee a hardware requirement or
+a particular frame rate. Check the peak process footprint and swap
+activity in the benchmark report. Each Series S report records the
+selected profile under `result.preset.memory`.
+
+To reduce distant detail separately, add `--draw-distance 70` to either
+command. For example, run
+`./start-macos.sh --play --series-s --ram-profile 16 --draw-distance 70`.
+Objects and grass switch to lower detail sooner and small objects may
+disappear earlier. This keeps the same 720p input and 1080p output.
+Choose 70, 80, 90 or 100 percent. Omit the option to use the game setting
+and adjust it live under **F10 → Graphics → Detail → Draw distance**.
+Rush Hour checks that an explicit value took effect and records it under
+`result.preset.draw_distance_pct`.
 
 ### Replay a short benchmark
 
@@ -286,7 +340,7 @@ full preparation for one session and `--quick-start` returns to selective loadin
   render resolution and frame generation unchanged.
   Add `--output auto` to match the main display at launch, including the
   14-inch and 16-inch MacBook Pro. Higher resolutions can reduce FPS.
-  A fixed `LARP_RESOLUTION` wins over auto. The default stays at 1080p.
+  With the Rosetta launcher a fixed `LARP_RESOLUTION` wins over auto. The default stays at 1080p.
 - **Graphics** default to windowed Series S, 720p upscaled to 1080p, hardware
   DXR and 2× frame generation. If MetalFX interpolation fails repeatedly, VODKA
   uses motion-vector interpolation via D3DMetal. For blurry phone text try
@@ -295,7 +349,7 @@ full preparation for one session and `--quick-start` returns to selective loadin
   select **F10 → Graphics → Upscaler** and restart VODKA. Frame generation
   stays on MetalFX. Use `./start-macos.sh --play --fsr4 off` for a one-time override.
 - **Per-launch controls**. `--fps` caps game frames before interpolation.
-  `--render-mode` accepts `quality`, `ultra-quality` and `native`. At 1080p
+  CrossArch uses `--play --render-scale`. The Rosetta option `--render-mode` accepts `quality`, `ultra-quality` and `native`. At 1080p
   output, native requests a 1920×1080 input. `--output 720p` sets both
   input and output to 1280×720 and requires native rendering.
   Use `--output 1080p` for the standard upscale.
@@ -404,11 +458,11 @@ The value `crossarch` still forces the CrossArch preset. Remove
 | --- | --- |
 | Check runtime files without launching | `./start-macos.sh --play --check` |
 | Test CrossArch, DXR and GPU readback without launching | `./start-macos.sh --play --probe` |
-| Play at 1080p with VSync and selective prewarming | `./start-macos.sh --play --selective` |
+| Play at 1080p with VSync and selective prewarming | `./start-macos.sh --play --selective --vsync` |
 | Play at 1080p without VSync | `./start-macos.sh --play --no-vsync` |
 | Play at 1080p in borderless fullscreen | `./start-macos.sh --play --borderless` |
-| Play at 1080p with a 40 FPS cap (20, 30, 40 or 60) | `./start-macos.sh --play --fps 40` |
-| Play at 4K with VSync and selective prewarming | `./start-macos.sh --play --4k` |
+| Play at 1080p with a 40 FPS cap | `./start-macos.sh --play --fps 40` |
+| Play at 4K with VSync and selective prewarming | `./start-macos.sh --play --4k --vsync` |
 
 On a 16 GB Mac, try `./start-macos.sh --play --low-memory`. This experimental
 Series S preset keeps the 720p input, 1080p output and hardware ray tracing.

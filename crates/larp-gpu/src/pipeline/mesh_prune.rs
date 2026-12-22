@@ -61,21 +61,47 @@ pub(crate) fn pruned_mesh(
         return None;
     }
     let pair = (*blake3::hash(ms_bytes).as_bytes(), *blake3::hash(ps_bytes).as_bytes());
-    let cached = LINKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&pair).cloned();
+    let loading = super::bulk_building();
+    let cached = LINKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default()
+        .get(&pair).and_then(|entry| match entry {
+            Link::Deferred if loading => None,
+            Link::Deferred => Some(None),
+            Link::Checked(link) => Some(link.clone()),
+        });
     let hit = cached.is_some();
     // Linked outside the lock: two threads may link the same pair, and both get the same result.
     let result = cached.unwrap_or_else(|| {
         let started = Instant::now();
         let declared = link_pruned(ms, ms_bytes, ps_bytes).map(|(dxil, savings)| Pruned { mesh: dxil.into(), pixel: None, savings });
         let fits = declared.as_ref().is_some_and(|p| !emit::mesh_over_metal_limit(&p.mesh));
-        let result = if over && !fits { link_read(ms, ps, ms_bytes, ps_bytes, shaders).or(declared) } else { declared };
+        let mut deferred = false;
+        let result = if over && !fits {
+            link_read(ms, ps, ms_bytes, ps_bytes, shaders).or(declared)
+        } else if !over && !depth && declared.is_none() && emit::host_metal() {
+            // On a miss during gameplay, never pay for an extra translation of both stages.
+            // Reuse pairs from loading. Keep the existing rescue path for oversized meshes
+            // and avoid a second relink where removing whole outputs already helped.
+            let linked = link_smaller(ms, ps, ms_bytes, ps_bytes, &pair, loading, shaders);
+            deferred = !loading && linked.is_none();
+            linked
+        } else {
+            declared
+        };
         let stored = result.as_ref().map_or(0, |p| (p.mesh.len() + p.pixel.as_ref().map_or(0, |d| d.len())) as u64);
-        let inserted = LINKED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_default()
-            .insert(pair, result.clone())
-            .is_none();
+        let inserted = {
+            use std::collections::hash_map::Entry;
+            let mut guard = LINKED.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.get_or_insert_default().entry(pair);
+            let value = if deferred { Link::Deferred } else { Link::Checked(result.clone()) };
+            match entry {
+                Entry::Vacant(slot) => { slot.insert(value); true }
+                Entry::Occupied(mut slot) if matches!(slot.get(), Link::Deferred) => {
+                    slot.insert(value);
+                    true
+                }
+                Entry::Occupied(_) => false,
+            }
+        };
         note_link_cache_miss(started.elapsed(), if inserted { stored } else { 0 });
         result
     });
@@ -139,6 +165,59 @@ fn link_read(
     Some(Pruned { mesh: mesh.dxil.into(), pixel: Some(pixel.dxil.into()), savings: u64::from(before.saturating_sub(after)) })
 }
 
+/// For a pair within Metal's limit: both stages translated anew for each
+/// other as by [`link_read`], where Metal then counts fewer bytes for the
+/// mesh stage than for `base`, the mesh code the pipeline is made with
+/// otherwise. `None` where it does not, or where a stage would bind anything
+/// else: the pipeline is then made as before. Says the first and then every
+/// 250th.
+fn link_smaller(
+    ms: &Shader,
+    ps: Option<(&Shader, bool)>,
+    base: &[u8],
+    ps_bytes: &[u8],
+    hashes: &([u8; 32], [u8; 32]),
+    loading: bool,
+    shaders: &dyn std::fmt::Debug,
+) -> Option<Pruned> {
+    static LINKED_SMALLER: AtomicU64 = AtomicU64::new(0);
+    let (ps, quad) = ps?;
+    let ms_base = ms.translated().filter(|t| !t.replaced)?;
+    let ps_base = if quad { ps.quad_translated() } else { ps.translated() }.filter(|t| !t.replaced)?;
+    // Relinking uses unmodified inputs. A stripped translation must stay stripped.
+    if crate::shader_cache::postfx_strips(&ms.container).any() || crate::shader_cache::postfx_strips(&ps.container).any() {
+        return None;
+    }
+    // Do not let the manifest record a pair the next launch cannot reopen.
+    let disk = crate::shader_cache::mesh_pair(&ms.container, &ps.container, quad, hashes)?;
+    let saved = disk.read();
+    let fresh = saved.is_none();
+    let (mesh, pixel) = match saved {
+        Some(pair) => pair,
+        None if loading => emit::link_mesh_smaller(&ms.container, base, &ps.container, ps_bytes, quad)
+            .inspect_err(|e| tracing::trace!(%e, ?shaders, "host mesh pipeline: not linked to be smaller"))
+            .ok()?,
+        None => return None,
+    };
+    if !same_bindings(&mesh, &ms_base.host)
+        || !same_promotions(&mesh, &ms_base.host)
+        || !same_bindings(&pixel, &ps_base.host)
+        || !same_promotions(&pixel, &ps_base.host)
+    {
+        return None;
+    }
+    let (before, after) = (emit::mesh_metal_bytes(base).ok()?, emit::mesh_metal_bytes(&mesh.dxil).ok()?);
+    let savings = u64::from(before.checked_sub(after).filter(|&saved| saved > 0)?);
+    if fresh && !disk.store(&mesh, &pixel) {
+        return None;
+    }
+    let n = LINKED_SMALLER.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || n.is_multiple_of(250) {
+        tracing::info!(n, before, after, ?shaders, "host mesh pipeline: its stages linked to what the pixel stage reads, to be smaller");
+    }
+    Some(Pruned { mesh: mesh.dxil.into(), pixel: Some(pixel.dxil.into()), savings })
+}
+
 /// Mesh pipelines the layer refused because Metal counts their outputs over its limit, pruned
 /// or not ([`over_metal_limit`]).
 static OVER_LIMIT: AtomicU64 = AtomicU64::new(0);
@@ -168,7 +247,13 @@ pub(crate) fn over_metal_limit(ms_bytes: &[u8], pruned: bool, shaders: &dyn std:
 /// [`pruned_mesh`]'s cache: a mesh and pixel pair (BLAKE3 of each one's
 /// code) to the linked mesh code and the bytes it saves, or `None` where
 /// the pair is not pruned. Emptied when memory runs low ([`clear_link_cache`]).
-type LinkCache = HashMap<([u8; 32], [u8; 32]), Option<Pruned>>;
+type LinkCache = HashMap<([u8; 32], [u8; 32]), Link>;
+
+enum Link {
+    /// Missing from disk during a drive. Retry only at the next loading phase.
+    Deferred,
+    Checked(Option<Pruned>),
+}
 static LINKED: Mutex<Option<LinkCache>> = Mutex::new(None);
 
 /// Empties [`pruned_mesh`]'s cache; the bytes of linked code it held. Pairs
@@ -249,6 +334,20 @@ fn same_bindings(a: &HostShader, b: &HostShader) -> bool {
         && a.root_srvs == b.root_srvs
         && a.root_uavs == b.root_uavs
         && a.root_indexed_views == b.root_indexed_views
+}
+
+/// Whether two translations of a stage take the same bindings out of their
+/// tables, from the same places: the root layout is made from the base
+/// translation's.
+fn same_promotions(a: &HostShader, b: &HostShader) -> bool {
+    a.promoted_cbvs == b.promoted_cbvs
+        && a.promoted_srvs == b.promoted_srvs
+        && a.promoted_table_srvs == b.promoted_table_srvs
+        && a.promoted_bundle == b.promoted_bundle
+        && a.promoted_samplers == b.promoted_samplers
+        && a.promoted_table_uavs == b.promoted_table_uavs
+        && a.raw_uav_shift_base == b.raw_uav_shift_base
+        && a.packed_shifts == b.packed_shifts
 }
 
 /// Counts a pruned mesh stage; logs the first and then every 250th.

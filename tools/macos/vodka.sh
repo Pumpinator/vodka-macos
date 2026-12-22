@@ -25,6 +25,11 @@ export LARP_SHADER_REPLACE="${LARP_SHADER_REPLACE:-$(windows "$ROOT/target/shade
 
 default_console=series-s
 if [ "${1:-}" = run ]; then
+    # The regular Rosetta launcher bypasses translator.py. Never mark a
+    # translator comparison or a measured route as interactive play.
+    if [ -z "${VODKA_COMPARE_TRANSLATOR:-}" ] && [ -z "${LARP_MACOS_BENCHMARK:-}" ]; then
+        export VODKA_PLAY_PRESET=rosetta
+    fi
     # Insert the default before any title arguments following "--".
     console=$default_console
     for arg do
@@ -116,7 +121,7 @@ if [ "${1:-}" = run ] || [ "${1:-}" = prepare-shaders ]; then
     export LARP_GUARD_RT_DISPATCH="${LARP_GUARD_RT_DISPATCH:-1}"
     export LARP_RESOLUTION="${LARP_RESOLUTION:-1920x1080}"
     export LARP_DISPLAY_MODE="${LARP_DISPLAY_MODE:-windowed}"
-    export LARP_FRAME_RATE="${LARP_FRAME_RATE:-30}"
+    export LARP_FRAME_RATE="${LARP_FRAME_RATE:-0}"
     export D3DM_ENABLE_METALFX="${D3DM_ENABLE_METALFX:-1}"
     if [ "$D3DM_ENABLE_METALFX" = 1 ]; then
         export LARP_UPSCALER="${LARP_UPSCALER:-dlss}"

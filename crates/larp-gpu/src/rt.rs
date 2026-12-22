@@ -6813,6 +6813,42 @@ mod build_batch_tests {
     }
 
     #[test]
+    fn untransformed_position_copies_keep_the_transform_view_bound() {
+        use super::position_transform;
+        let (mut last, mut previous) = (None, None);
+        // (vertices, transform, expected address, whether the view is bound)
+        for (vb, transform, expected, bind) in [
+            (0x1004, 0, 0x1004, true), // every root view is set once
+            (0x2008, 0, 0x1004, false),
+            (0x3000, 0x9010, 0x9010, true),
+            (0x4000, 0, 0x9010, false),
+            (0x5000, 0x9010, 0x9010, false),
+            (0x6000, 0x9040, 0x9040, true),
+        ] {
+            let tf = position_transform(&mut last, transform, vb);
+            assert_eq!(tf, expected);
+            let changed = changed_position_views(&mut previous, [vb & !15, 0x7000, tf & !15, 0x8000]);
+            assert!(changed[0]);
+            assert_eq!(changed[2], bind);
+        }
+        // Another recording starts from its own inputs.
+        assert_eq!(position_transform(&mut None, 0, 0xa000), 0xa000);
+    }
+
+    #[test]
+    fn position_pipeline_is_set_before_the_first_dispatch_and_on_each_change() {
+        use super::position_pipeline_changed;
+        for first in [None, Some(0)] {
+            let mut bound = None;
+            assert!(position_pipeline_changed(&mut bound, first));
+            assert!(!position_pipeline_changed(&mut bound, first));
+            assert!(position_pipeline_changed(&mut bound, Some(1)));
+            assert!(position_pipeline_changed(&mut bound, None));
+            assert!(!position_pipeline_changed(&mut bound, None));
+        }
+    }
+
+    #[test]
     fn instance_dispatches_bind_once_and_wait_for_prior_work_or_a_reused_array() {
         let mut instances = InstanceBatch::default();
         assert_eq!(instances.push(0x1000, false), (true, InstanceWait::PriorWork));
@@ -7212,10 +7248,13 @@ fn triangle_dispatch(triangles: u32, specialized: bool, per_vertex: bool) -> (u3
 fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
     l.used_pipeline_static("[layer: position copies]");
     crate::cardzones::own(l, "layer: position copies for the builds");
-    copies.triangles.bind(l);
+    // SAFETY: an open list and a process-lifetime root signature, shared by
+    // every variant. The first geometry sets its pipeline before dispatching.
+    unsafe { l.list.SetComputeRootSignature(&copies.triangles.root) };
     let mut bound = None;
     let align = |a: u64| (a & !15, (a & 15) as u32);
     let mut previous_views = None;
+    let mut transform_view = None;
     let mut written = crate::host::FastSet::default();
     for (k, range) in writes {
         if !written.insert(range.at) {
@@ -7243,18 +7282,17 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
             let any = if t.VertexBuffer.StartAddress != 0 { t.VertexBuffer.StartAddress } else { copies.gpu };
             let (vb, vbias) = align(any);
             let (ib, ibias) = align(if index_size != 0 && t.IndexBuffer != 0 { t.IndexBuffer } else { any });
-            let (tf, tbias) = align(if t.Transform3x4 != 0 { t.Transform3x4 } else { any });
+            let (tf, tbias) = align(position_transform(&mut transform_view, t.Transform3x4, any));
             let variant = copies.static_triangles.as_ref().and_then(|passes| {
                 let i = static_variant(t.VertexFormat, index_size, t.Transform3x4)?;
                 passes[i].as_ref().map(|p| (i, p))
             });
             let wanted = variant.map(|(i, _)| i);
-            if bound != wanted {
+            if position_pipeline_changed(&mut bound, wanted) {
                 let pass = variant.map_or(&copies.triangles, |(_, p)| p);
                 // SAFETY: all variants use the very same root object. Keep
                 // the previous GPU views valid when changing pipelines.
                 unsafe { l.list.SetPipelineState(&pass.pso) };
-                bound = wanted;
             }
             let (groups, step) = triangle_dispatch(triangles, wanted.is_some(), copies.per_vertex);
             let constants = [
@@ -7301,6 +7339,23 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
         POS[X_WRITTEN].fetch_add(1, Ordering::Relaxed);
         POS[X_TRIANGLES].fetch_add(u64::from(first), Ordering::Relaxed);
     }
+}
+
+/// The address of the transform view. [`TRIANGLES`] reads it only with a
+/// transform, so a geometry without one keeps the last address (its bias
+/// too) instead of following its vertices. The list holds every input of
+/// the call, so that address stays live. Never carry it to another call.
+fn position_transform(last: &mut Option<u64>, transform: u64, any: u64) -> u64 {
+    if transform != 0 {
+        *last = Some(transform);
+    }
+    *last.get_or_insert(any)
+}
+
+/// Whether to set the pipeline before this dispatch (`wanted`: a static
+/// variant, or `None` for the generic pass). Always true for the first one.
+fn position_pipeline_changed(bound: &mut Option<Option<usize>>, wanted: Option<usize>) -> bool {
+    bound.replace(wanted) != Some(wanted)
 }
 
 fn changed_position_views(previous: &mut Option<[u64; 4]>, current: [u64; 4]) -> [bool; 4] {

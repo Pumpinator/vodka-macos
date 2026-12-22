@@ -44,6 +44,9 @@ class Route(unittest.TestCase):
         session.configure(env, guided=True)
         self.assertEqual(env, dict(LARP_MACOS_BENCHMARK="1", LARP_HITCH_MS="1",
                                    LARP_MACOS_ROUTE="rush-hour", LARP_MACOS_ROUTE_SECONDS="150"))
+        self.assertNotIn("LARP_CARRIERS", session.experiments)
+        session.configure({"LARP_CARRIERS": "1"}, guided=True)
+        self.assertEqual(session.experiments["LARP_CARRIERS"], "1")
         # Keep the exact mapped-write mode. "1" still means serial.
         for value in ("1", "parallel"):
             session.configure({"LARP_HEAP_DIRECT": value, "LARP_MACOS_GI_PROBES": "1", "LARP_SUBMIT_AHEAD": "1"}, guided=True)
@@ -130,6 +133,18 @@ class Route(unittest.TestCase):
         self.assertEqual(result["preset"], dict(console="Series S", render="1280x720", output="1920x1080",
                                                  fps_cap=0, upscaler="MetalFX", frame_generation="off",
                                                  ray_tracing="hardware"))
+        session = b.Session(self.home, None, None, None, rush_hour=True)
+        limits = {"profile": "16", "card_mib": 8192, "stream_mib": 2048}
+        session.configure({}, series_s=True, memory=limits, draw_distance=70)
+        self.assertFalse(b.inspect(lines, b.RUSH_HOUR, 150, None, series_s=True, draw_distance=70)[0]["valid"])
+        scaled = [l.replace("frame_rate 0", "frame_rate 0, draw_scale 70%") for l in lines]
+        self.assertFalse(b.inspect(scaled, b.RUSH_HOUR, 150, None, series_s=True, draw_distance=90)[0]["valid"])
+        log = session.run / "game.log"
+        log.write_text("\n".join(scaled))
+        session.finish(log, "binary")
+        saved = json.loads((session.run / "result.json").read_text())["result"]
+        self.assertEqual(saved["preset"]["memory"], limits)
+        self.assertEqual(saved["preset"]["draw_distance_pct"], 70)
         for before, after in [("Xbox Series S", "Xbox Series X"), ("frame_rate 0", "frame_rate 30"),
                               ("vsync=false", "vsync=true"), ("sync_interval=0", "sync_interval=1"),
                               ("input=1280", "input=1920"), ("output=1920", "output=1280"),

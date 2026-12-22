@@ -1830,6 +1830,68 @@ fn stage_disjoint(
     seq
 }
 
+/// The first `len` bytes of the replay buffer. Keep the high-water length
+/// across epochs without growing geometrically past the retention cap.
+fn replay_window(block_buf: &mut Vec<u8>, len: usize) -> &mut [u8] {
+    if block_buf.len() < len {
+        block_buf.reserve_exact(CHUNK_BUDGET - block_buf.len());
+        block_buf.resize(len, 0);
+    }
+    &mut block_buf[..len]
+}
+
+/// [`stage_disjoint`] for a whole (unsplit) block with overlaps in it. Only
+/// writes that strictly overlap, directly or through others, need ordered
+/// replay in ordinary memory. Such components are disjoint from everything
+/// else in the block, so lone writes and gaps go straight to staging.
+/// `group` is sorted by address; its order is not kept.
+fn stage_overlapping(
+    start: u64,
+    group: &mut [ShardedSmallWrite],
+    scratches: &[Vec<u8>],
+    heap_start: usize,
+    block_buf: &mut Vec<u8>,
+    dst: &mut [std::mem::MaybeUninit<u8>],
+) -> u64 {
+    let mut newest = 0;
+    let mut cursor = 0;
+    let mut i = 0;
+    while i < group.len() {
+        let first = i;
+        let at = group[i].at;
+        let mut end = at + u64::from(group[i].len);
+        i += 1;
+        while i < group.len() && group[i].at < end {
+            end = end.max(group[i].at + u64::from(group[i].len));
+            i += 1;
+        }
+        let (from, to) = ((at - start) as usize, (end - start) as usize);
+        debug_assert!(from >= cursor);
+        if from > cursor {
+            let gap = &mut dst[cursor..from];
+            take(heap_start + start as usize + cursor, gap.as_mut_ptr().cast(), gap.len());
+        }
+        let component = &mut group[first..i];
+        let seq = if let [only] = &*component {
+            dst[from..to].write_copy_of_slice(shard_bytes(scratches, only));
+            only.seq
+        } else {
+            let window = CoalescedBlock { start: at, end, first, count: component.len(), has_overlap: true };
+            let scratch = replay_window(block_buf, to - from);
+            let (seq, snapshot) =
+                GroupSequence::default().overlap_bytes(&window, component, scratches, scratch, |at, gap| {
+                    take(heap_start + at as usize, gap.as_mut_ptr(), gap.len());
+                });
+            dst[from..to].write_copy_of_slice(snapshot.unwrap_or(scratch));
+            seq
+        };
+        newest = newest.max(seq);
+        cursor = to;
+    }
+    debug_assert_eq!(cursor, dst.len());
+    newest
+}
+
 /// Coalesces one conflict-free epoch. Stream disjoint writes left to right
 /// into write-combined staging. Only overlapping writes need ordered replay
 /// in ordinary memory. GPU copies exclude alignment padding.
@@ -1912,14 +1974,12 @@ fn flush_sharded_batch<S: ChunkStaging>(
                 seq
             } else if !block.has_overlap {
                 stage_disjoint(block.start, group, scratches, heap_start, dst)
+            } else if len < CHUNK_BUDGET && group[0].at == block.start {
+                // Not a window of a split chain: those are CHUNK_BUDGET long
+                // or begin behind their shared group's first write.
+                stage_overlapping(block.start, group, scratches, heap_start, block_buf, dst)
             } else {
-                if block_buf.len() < len {
-                    // Keep the high-water length across epochs without
-                    // growing geometrically past the retention cap.
-                    block_buf.reserve_exact(CHUNK_BUDGET - block_buf.len());
-                    block_buf.resize(len, 0);
-                }
-                let scratch = &mut block_buf[..len];
+                let scratch = replay_window(block_buf, len);
                 let (seq, snapshot) = sequence.overlap_bytes(block, group, scratches, scratch, |at, gap| {
                     take(heap_start + at as usize, gap.as_mut_ptr(), gap.len());
                 });
@@ -4412,6 +4472,66 @@ mod coalesce_tests {
         }
         // Upstream uses the start of the scratch for overlapping writes only.
         assert!(temp[179..].iter().all(|&b| b == 0x77));
+    }
+
+    /// A few overlaps in a large bridged block: the same bytes as a replay of
+    /// every write in capture order, with only the overlapping components
+    /// going through the replay buffer.
+    #[test]
+    fn overlap_components_match_chronological_replay_without_buffering_the_block() {
+        const STRIDE: usize = SMALL_MAX + 4;
+        let heap: Vec<u8> = (0..251_000).map(|i| (i * 37 + i / 251) as u8).collect();
+        let base = heap.as_ptr() as usize;
+        // An older write wholly under a newer one, then a run with small gaps.
+        let mut ranges = vec![(30 * STRIDE + 8, 40)];
+        ranges.extend((0..60).map(|i| (i * STRIDE, SMALL_MAX)));
+        ranges.extend([
+            // Inside one write; across the gap between two.
+            (10 * STRIDE + 100, 50),
+            (21 * STRIDE - 50, 100),
+            // Behind a card-owned hole: an overlapping pair, a gap, a lone write.
+            (246_020, 64),
+            (246_052, 64),
+            (246_120, 8),
+            // Without overlaps, so scattered in the same cut.
+            (246_200, SMALL_MAX),
+            (250_300, 8),
+        ]);
+        let mut expected = heap.clone();
+        let mut scratches = [Vec::new(), Vec::new()];
+        let mut writes = Vec::new();
+        for (i, (at, len)) in ranges.into_iter().enumerate() {
+            let (seq, shard) = (i as u64 + 1, i % 2);
+            let bytes: Vec<u8> = (0..len).map(|j| (i * 31 + j * 7 + 3) as u8).collect();
+            writes.push(ShardedSmallWrite {
+                at: at as u64, seq, scratch_off: scratches[shard].len() as u32, len: len as u16, shard: shard as u8,
+            });
+            scratches[shard].extend_from_slice(&bytes);
+            expected[at..at + len].copy_from_slice(&bytes);
+        }
+        let mut arena = TestArena::default();
+        let mut queued = Vec::new();
+        let mut temp = vec![0x77; CHUNK_BUDGET];
+        SCATTERED.set(false);
+        let lost = flush_sharded_batch(
+            &mut writes, false, &scratches, base, &[(base + 246_000, base + 246_004)], 64, 7,
+            &mut arena, &mut Vec::new(), &mut temp, &mut queued,
+        );
+        assert!(lost.is_empty());
+        assert!(SCATTERED.get());
+        assert_eq!((arena.cuts.len(), arena.waiting), (1, 0));
+        assert_eq!(
+            queued.iter().map(|q| (q.at, q.len, q.seq)).collect::<Vec<_>>(),
+            [(0, 245_996, 63), (246_020, 108, 66), (246_200, 4108, 68)],
+        );
+        for q in &queued {
+            let start = q.at as usize;
+            assert!(arena.contents(q) == expected[start..start + q.len as usize], "copy at {start}");
+        }
+        // The largest component is the two writes joined across their gap.
+        let largest = STRIDE + SMALL_MAX;
+        assert!(temp[..largest].iter().any(|&b| b != 0x77));
+        assert!(temp[largest..].iter().all(|&b| b == 0x77));
     }
 
     #[test]

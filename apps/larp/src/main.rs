@@ -302,6 +302,8 @@ fn main() -> Result<()> {
     let _log_flush = LogFlushGuard;
     if larp_core::host::on_macos() {
         tracing::info!("host: {}", larp_core::host::describe());
+        // The launcher checks this before reusing a host that may ignore custom sizes or zero FPS.
+        tracing::info!("macOS display controls v2 (custom output and uncapped play)");
         #[cfg(target_arch = "arm64ec")]
         tracing::info!("ARM64EC host executable, x64 guest hooks");
     }
@@ -465,7 +467,7 @@ fn main() -> Result<()> {
         } => {
             // Mods load before the title is mapped and started, as LarpCity's do.
             if execute {
-                mods::start_ultrawide(exe.parent());
+                mods::start_ultrawide(exe.parent())?;
                 mods::load_mods();
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)

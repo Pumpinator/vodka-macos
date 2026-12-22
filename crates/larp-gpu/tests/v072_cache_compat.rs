@@ -98,11 +98,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn translation_inputs() {
+    // Includes the optional Metal mesh-pair linker and the current material optimizer.
     // build() hashes both the translator and shader_cache.rs itself.
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "76ed314c1fc691b3d323ef7d0d5ced0df8cc0e928008e8b1395191785c555167",
+        "1b7a9cc98b705d88ce708c7d657b27e9961ea28f50f7f6df25a084c2e7f9aa62",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
@@ -155,6 +156,7 @@ fn pipeline_keys() {
         ],
         "a59d0c1b92457d092b312cf3059923dc8a7f62273e039d1b9f778316b0c77fe8",
     );
+    // Only the comment describing HITCH_FILE changed in these key inputs.
     pin(
         "pipeline keys",
         [
@@ -165,8 +167,9 @@ fn pipeline_keys() {
             section(CREATED, "const FILE:", "const STAGES:").trim(),
             section(HOST, "pub(crate) fn describe(", "#[cfg(test)]"),
         ],
-        "1430d73fcaf1964cdb1cdc81156894ea1916bf37ab2ef8186cc97f7f606f5954",
+        "e4f341bfb65be5cede5425ce2d6b989c30851e6d1c08b66ac97194a5a247b844",
     );
+    // The optional mesh retry keys each attempt by the actual stages sent to the driver.
     // Stage selection, shared SRVs and descriptor flags affect the serialized
     // root even before the first root parameter is pushed. Start at fn build(
     // because HostPipeline::new intentionally routes only the two NVIDIA
@@ -180,7 +183,7 @@ fn pipeline_keys() {
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "b91169ec08a5a7febcc60520cfdc5b2107a67c049ed90c2c57b69147dd11ca5d",
+        "af5fcceef029044f59021e131e7c59e7b0fa7ac7c6bdeceb595fa774f55a797f",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.

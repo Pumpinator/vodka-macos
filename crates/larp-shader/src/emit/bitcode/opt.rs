@@ -1421,6 +1421,38 @@ impl Module {
         (cross_idx, words, live_in, live_out, peak_in_blk, peak)
     }
 
+    /// Deepest block dominating every use, including the predecessor on
+    /// each phi edge. An instruction without uses retains the sentinel.
+    fn use_dominators(&self, tree: &Tree) -> Vec<usize> {
+        let mut lca = vec![usize::MAX; self.insts.len()];
+        let mut add_use = |v: V, ub: usize| {
+            if let V::Inst(u) = v {
+                let cur = lca[u as usize];
+                lca[u as usize] = if cur == usize::MAX {
+                    ub
+                } else {
+                    tree.common(cur, ub)
+                };
+            }
+        };
+        for &b in &tree.order {
+            for &p in &self.blocks[b].phis {
+                if let Op::Phi(incoming) = &self.insts[p as usize].op {
+                    for &(v, from) in incoming {
+                        add_use(v, from);
+                    }
+                }
+            }
+            for &id in &self.blocks[b].body {
+                for_each_operand(&self.insts[id as usize].op, |v| add_use(v, b));
+            }
+            if let Some(Term::CondBr(v, _, _)) = self.blocks[b].term {
+                add_use(v, b);
+            }
+        }
+        lca
+    }
+
     /// Register-lifetime compression:
     /// 1. Cross-block sinking of pure ops to the LCA of their uses.
     /// 2. Selective rematerialization of cheap ops across high-pressure blocks.
@@ -1444,33 +1476,7 @@ impl Module {
             let (cross_idx, words, live_in, _, peak_in_blk, _) = self.compute_liveness_info(&tree);
             let nb = self.blocks.len();
             let ni = self.insts.len();
-            let mut lca = vec![usize::MAX; ni];
-            let mut add_use = |v: V, ub: usize| {
-                if let V::Inst(u) = v {
-                    let cur = lca[u as usize];
-                    lca[u as usize] = if cur == usize::MAX {
-                        ub
-                    } else {
-                        tree.common(cur, ub)
-                    };
-                }
-            };
-            for &b in &tree.order {
-                for &p in &self.blocks[b].phis {
-                    if let Op::Phi(incoming) = &self.insts[p as usize].op {
-                        for &(v, from) in incoming {
-                            add_use(v, from);
-                        }
-                    }
-                }
-                for &id in &self.blocks[b].body {
-                    for_each_operand(&self.insts[id as usize].op, |v| add_use(v, b));
-                }
-                if let Some(Term::CondBr(v, _, _)) = self.blocks[b].term {
-                    add_use(v, b);
-                }
-            }
-
+            let lca = self.use_dominators(&tree);
             let mut sunk_to = vec![usize::MAX; ni];
             let mut prefix: Vec<Vec<u32>> = vec![Vec::new(); nb];
             let mut any_sunk = false;
@@ -4789,6 +4795,38 @@ impl Module {
         }
     }
 
+    /// Whether the i32 `v` is known to have none of the bits of `bits` set.
+    fn lacks_bits(&self, v: V, bits: u64) -> bool {
+        if let Some((_, k)) = self.int_k(v) {
+            return k & bits == 0;
+        }
+        // The numeric maximum is not itself a mask of possible bits.
+        let max = self.unsigned_max(v, 32, 6);
+        let possible = u64::MAX.checked_shr(max.leading_zeros()).unwrap_or(0);
+        possible & bits == 0 || self.low_bits_zero(v, u64::BITS - bits.leading_zeros(), 6)
+    }
+
+    /// The one side of the i32 `or` `v` that supplies every bit of `bits`,
+    /// for a reader of those bits alone: `(p | q) & bits == q & bits` when
+    /// `p & bits == 0`. A register half read back after the lowering has
+    /// packed it beside the other half needs only what was packed.
+    fn or_side_for_bits(&self, v: V, bits: u64) -> Option<V> {
+        let mut side = None;
+        for _ in 0..4 {
+            let Some(&Op::Bin(Bin::Or, p, q)) = self.op_of(side.unwrap_or(v)) else {
+                break;
+            };
+            side = if self.lacks_bits(p, bits) {
+                Some(q)
+            } else if self.lacks_bits(q, bits) {
+                Some(p)
+            } else {
+                break;
+            };
+        }
+        side
+    }
+
     /// Splits a 32-bit byte address `v` into `(base, const_offset)` where
     /// `v == base.wrapping_add(const_offset)` (or `base | const_offset` with
     /// disjoint low bits). Used to check whether a chunk stays inside one
@@ -5075,6 +5113,30 @@ impl Module {
                 // Floats: `x + 0.0`, `x * 1.0` and the like are not `x` for
                 // every `x` (a negative zero, a signalling NaN).
                 let bits = self.int_bits(ty)?;
+                let (mut a, mut b) = (a, b);
+                // A mask or a right shift of packed fields reads only the
+                // fields it keeps. Done first, so that the folds below see
+                // the field itself.
+                if bits == 32 && matches!(op, Bin::And | Bin::LShr) {
+                    let all = mask(32);
+                    let read = match (op, self.int_k(a), self.int_k(b)) {
+                        (Bin::And, _, Some((_, m))) => Some((a, m)),
+                        (Bin::And, Some((_, m)), _) => Some((b, m)),
+                        (Bin::LShr, _, Some((_, n))) if n < 32 => Some((a, (all << n) & all)),
+                        _ => None,
+                    };
+                    if let Some((x, kept)) = read
+                        && let Some(side) = self.or_side_for_bits(x, kept)
+                    {
+                        if x == a {
+                            a = side;
+                        } else {
+                            b = side;
+                        }
+                        self.insts[i as usize].op = Op::Bin(op, a, b);
+                        *changed = true;
+                    }
+                }
                 let (ka, kb) = (self.int_k(a).map(|k| k.1), self.int_k(b).map(|k| k.1));
                 let all = mask(bits);
                 if let (Some(x), Some(y)) = (ka, kb) {
@@ -5784,10 +5846,10 @@ impl Module {
                     return Some(if keep_a { a } else { b });
                 }
                 if name == "dx.op.tertiary.i32"
-                    && let &[opcode, a, b, c] = args.as_slice()
+                    && let &[opcode_v, a, b, c] = args.as_slice()
                     && self.int_bits(ty) == Some(32)
                 {
-                    let opcode = self.int_value(opcode)?;
+                    let opcode = self.int_value(opcode_v)?;
                     if matches!(opcode, 48 | 49) {
                         let (ka, kb, kc) =
                             (self.int_value(a), self.int_value(b), self.int_value(c));
@@ -5824,6 +5886,13 @@ impl Module {
                                 v >> off
                             };
                             return Some(self.i32(res));
+                        }
+                        // The field may lie in one side of a packed value.
+                        let field = (mask(w) << off) & mask(32);
+                        if let Some(side) = self.or_side_for_bits(c, field) {
+                            self.insts[i as usize].op = Op::Call(f, vec![opcode_v, a, b, side]);
+                            *changed = true;
+                            return None;
                         }
                         if off > 0
                             && let V::Inst(ci) = c
@@ -14220,6 +14289,167 @@ mod tests {
             assert_eq!(stored.last(), Some(&packed_hi));
             assert_eq!(calls(&s.m, b, "dx.op.legacyF32ToF16"), [half]);
         }
+    }
+
+    /// Two unlike functions of one input, packed and read back by `make`:
+    /// the module, its block and the value read back (stored last).
+    fn packed_read(make: impl FnOnce(&mut Shader, usize, V, V) -> V) -> (Module, usize, V) {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let ptr = s.m.global("bits", s.t.i32, 3);
+        let input = s.m.load(b, ptr);
+        let (odd, flip) = (s.m.i32(0x9e37_79b1), s.m.i32(0xa5a5_5a5a));
+        let old = s.m.bin(b, Bin::Mul, input, odd);
+        let new = s.m.bin(b, Bin::Xor, input, flip);
+        let read = make(&mut s, b, old, new);
+        s.m.store(b, ptr, read);
+        s.m.terminate(b, Term::Ret);
+        (s.m, b, read)
+    }
+
+    /// Whether an `or` is left once a packed read is optimised. The value
+    /// stored must stay the same for every input tried.
+    fn packed_read_keeps_or(make: impl FnOnce(&mut Shader, usize, V, V) -> V) -> bool {
+        let inputs = [0, 1, 0x7fff, 0x8000, 0xffff, 0x1_0000, 0x1234_5678, 0x8000_0000, u32::MAX];
+        let (mut m, b, read) = packed_read(make);
+        let expected = inputs.map(|x| eval_integer(&m, read, x));
+        m.optimise(FOLD | DEAD | INT_RANGE | IDIOMS);
+        let last = *m.blocks[b].body.last().unwrap();
+        let Op::Store(_, stored) = m.insts[last as usize].op else {
+            panic!("expected the store")
+        };
+        assert_eq!(inputs.map(|x| eval_integer(&m, stored, x)), expected);
+        m.blocks[b]
+            .body
+            .iter()
+            .any(|&i| matches!(m.insts[i as usize].op, Op::Bin(Bin::Or, ..)))
+    }
+
+    /// `old` with one half replaced by the low half of `new`.
+    fn write_half(s: &mut Shader, b: usize, old: V, new: V, high: bool) -> V {
+        let low = s.m.i32(0xffff);
+        let half = s.m.bin(b, Bin::And, new, low);
+        if high {
+            let k16 = s.m.i32(16);
+            let kept = s.m.bin(b, Bin::And, old, low);
+            let half = s.m.bin(b, Bin::Shl, half, k16);
+            s.m.bin(b, Bin::Or, kept, half)
+        } else {
+            let keep = s.m.i32(0xffff_0000);
+            let kept = s.m.bin(b, Bin::And, old, keep);
+            s.m.bin(b, Bin::Or, kept, half)
+        }
+    }
+
+    fn ubfe(s: &mut Shader, b: usize, width: u32, offset: u32, x: V) -> V {
+        let (width, offset) = (s.m.i32(width), s.m.i32(offset));
+        s.op(b, "tertiary.i32", Attr::ReadNone, s.t.i32, 52, &[width, offset, x])
+    }
+
+    #[test]
+    fn packed_halves_read_back_without_the_pack() {
+        for high in [false, true] {
+            // The low half, the mask on either side.
+            for swapped in [false, true] {
+                assert!(!packed_read_keeps_or(|s, b, old, new| {
+                    let packed = write_half(s, b, old, new, high);
+                    let low = s.m.i32(0xffff);
+                    let (x, y) = if swapped { (low, packed) } else { (packed, low) };
+                    s.m.bin(b, Bin::And, x, y)
+                }));
+            }
+            // The high half.
+            assert!(!packed_read_keeps_or(|s, b, old, new| {
+                let packed = write_half(s, b, old, new, high);
+                let k16 = s.m.i32(16);
+                s.m.bin(b, Bin::LShr, packed, k16)
+            }));
+            // A byte of either half.
+            for offset in [0, 8, 16, 24] {
+                assert!(!packed_read_keeps_or(|s, b, old, new| {
+                    let packed = write_half(s, b, old, new, high);
+                    ubfe(s, b, 8, offset, packed)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn packed_reads_that_need_both_sides_keep_the_pack() {
+        // One bit of the low half is shifted in as well.
+        assert!(packed_read_keeps_or(|s, b, old, new| {
+            let packed = write_half(s, b, old, new, true);
+            let k15 = s.m.i32(15);
+            s.m.bin(b, Bin::LShr, packed, k15)
+        }));
+        // A field across both halves.
+        assert!(packed_read_keeps_or(|s, b, old, new| {
+            let packed = write_half(s, b, old, new, true);
+            ubfe(s, b, 8, 12, packed)
+        }));
+        // The kept side reaches one bit into the half read.
+        assert!(packed_read_keeps_or(|s, b, old, new| {
+            let (low, keep) = (s.m.i32(0xffff), s.m.i32(0xffff_8000));
+            let half = s.m.bin(b, Bin::And, new, low);
+            let kept = s.m.bin(b, Bin::And, old, keep);
+            let packed = s.m.bin(b, Bin::Or, kept, half);
+            s.m.bin(b, Bin::And, packed, low)
+        }));
+        // At most 0x10000, a bit outside the mask, but smaller values are
+        // inside it.
+        assert!(packed_read_keeps_or(|s, b, old, new| {
+            let (low, limit) = (s.m.i32(0xffff), s.m.i32(0x1_0000));
+            let small = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[old, limit]);
+            let packed = s.m.bin(b, Bin::Or, small, new);
+            s.m.bin(b, Bin::And, packed, low)
+        }));
+    }
+
+    #[test]
+    fn packed_value_with_another_reader_stays_whole() {
+        let mut packed = None;
+        let (mut m, b, _) = packed_read(|s, b, old, new| {
+            let ptr = s.m.global("whole", s.t.i32, 3);
+            let x = write_half(s, b, old, new, true);
+            packed = Some(x);
+            s.m.store(b, ptr, x);
+            let k16 = s.m.i32(16);
+            s.m.bin(b, Bin::LShr, x, k16)
+        });
+        let packed = packed.unwrap();
+        let expected = eval_integer(&m, packed, 0x1234_5678);
+        m.optimise(FOLD | DEAD | INT_RANGE | IDIOMS);
+        let stored: Vec<_> = m.blocks[b]
+            .body
+            .iter()
+            .filter_map(|&i| match m.insts[i as usize].op {
+                Op::Store(_, v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored[0], packed);
+        assert!(matches!(instruction(&m, packed), Op::Bin(Bin::Or, ..)));
+        assert_eq!(eval_integer(&m, packed, 0x1234_5678), expected);
+        assert!(!matches!(instruction(&m, stored[1]), Op::Bin(Bin::LShr, v, _) if *v == packed));
+    }
+
+    #[test]
+    fn packed_read_of_64_bits_is_left_alone() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let (i32t, i64t) = (m.int(32), m.int(64));
+        let ptr = m.global("bits", i32t, 3);
+        let x = m.load(b, ptr);
+        let k32 = m.int_const(i64t, 32);
+        let low = m.cast(b, Cast::ZExt, x, i64t);
+        let high = m.bin(b, Bin::Shl, low, k32);
+        let packed = m.bin(b, Bin::Or, low, high);
+        let top = m.bin(b, Bin::LShr, packed, k32);
+        let read = m.cast(b, Cast::Trunc, top, i32t);
+        m.store(b, ptr, read);
+        m.terminate(b, Term::Ret);
+        m.optimise(FOLD | DEAD | INT_RANGE | IDIOMS);
+        assert!(matches!(instruction(&m, top), Op::Bin(Bin::LShr, v, _) if *v == packed));
     }
 
     fn count_low_ones(s: &mut Shader, b: usize, x: V, saturate: bool) -> V {

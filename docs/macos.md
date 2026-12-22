@@ -40,8 +40,9 @@ configured. Only the launcher reads the saved paths.
 ### Play options
 
 Double-click **Start VODKA.command** or run `./start-macos.sh` for automatic
-selection. The CrossArch preset uses ARM64EC, 720p input, 1080p output, VSync,
-hardware DXR, MetalFX 2× and full prewarming. Check the runtime with
+selection. The CrossArch preset uses ARM64EC, 720p input, 1080p output,
+hardware DXR, MetalFX 2× and full prewarming. Play starts uncapped with
+VSync off. Check the runtime with
 `./start-macos.sh --play --probe` without opening the game. After a
 shader translator update the first prewarm can take longer while the cache
 is rebuilt. Keep the existing cache.
@@ -125,13 +126,41 @@ Change one performance option at a time when comparing runs. The switches
 are forwarded for explicit play and its prewarm. Isolated translator probes
 and paired comparison runs ignore them.
 
+#### Custom output and frame rate
+
+```sh
+./start-macos.sh --play --series-x --output 2560x1600 --fps uncapped
+./start-macos.sh --play --series-s --output 3440x1440 --render-scale 0.5 --fps 45
+./start-macos.sh --play --output auto --vsync
+```
+
+An exact size or `auto` starts at native scale. The built-in resolution
+patches set the camera aspect and UI for sizes outside the game’s mode list.
+The supported range is 640–7680 pixels wide and 360–4320 high. The
+render-target heap allows up to 14.4 million output pixels. On very wide or
+tall screens the HUD may use less supersampling to stay within that budget.
+A large picture can still exhaust available memory. Check F9 for the actual
+input and output if the game declines a custom mode.
+
+Use `--render-scale native` or a ratio from `0.33` to `1` for each axis.
+The upscaler may round the input to a supported size. The named Series S
+sizes `720p`, `1080p`, `qhd` and `4k` still request 720p rendering unless
+you supply a scale. Series X starts at native scale.
+
+`--fps 0` and `--fps uncapped` turn off the play limiter. An integer from
+1 to 1000 requests a game-frame limit before interpolation. VSync is
+independent. The display, frame generator and the game’s own cinematic
+timing can still limit presentation. In CrossArch play, F10 can change the
+cap and reset it to the launch value without editing your saved settings.
+Restart to change the output size. Rush Hour keeps its separate presets.
+
 #### Series X at native 1080p
 
 Run `./start-macos.sh --play --series-x` on main or from a ZIP. Add
 `--selective` for a shorter startup. The preset uses CrossArch with ARM64EC,
 hardware ray tracing and MetalFX as 1:1 anti-aliasing. It requests 1920×1080
-for both rendering and display, caps the game at 30 FPS and disables
-frame generation. The cap is a target. Busy areas can run more slowly.
+for both rendering and display and disables frame generation. Add
+`--fps 30 --vsync` to restore the earlier pacing.
 The preset ignores the F10 upscaler choice for this launch and uses its own
 cache. It shares your usual story saves. Omit `--series-x` to return to
 Series S.
@@ -363,6 +392,12 @@ keep their strict arithmetic. Normal play ignores the benchmark override.
 Warm each shader cache separately and check water, reflections, foliage
 and fine edges before comparing frame times.
 
+For a separate Rush Hour experiment, set `LARP_MACOS_LATE_SRV=1`.
+This delays reads of material parameters until the branches that use
+them. It keeps the original offsets, channel masks and arithmetic.
+Compare warm runs at the same render resolution. Watch for missing or
+flickering surfaces as the camera moves. Normal play ignores the switch.
+
 #### Experiments for frame stalls and audio dropouts
 
 All options below default to off. Set one variable at a time in front of
@@ -572,7 +607,7 @@ tools/macos/vodka.sh run "$TITLE" --execute --console series-s
 
 The wrapper defaults to Series S, a resizable window, 1920×1080 output,
 1280×720 internal resolution (scale 0.66666667),
-a 30 FPS game cap, hardware DXR and 2× generation. Set `LARP_DISPLAY_MODE=borderless` for fullscreen. The DLSS settings select
+uncapped game frames, hardware DXR and 2× generation. Set `LARP_DISPLAY_MODE=borderless` for fullscreen. The DLSS settings select
 GPTK's NGX bridge to MetalFX. The zero-byte nvngx_dlssg.dll beside the
 executable is a discovery marker. The actual implementation comes from
 the Wine distribution. Set `LARP_FRAME_GENERATION=off` for a real-frame
@@ -823,13 +858,15 @@ work area and down centers the original output size or scales it down
 to fit. These controls change presentation only. For example, a native
 1080p game remains 1920×1080 in F9 even on a 3024×1964 display.
 
-With `./start-macos.sh --output auto` or `LARP_RESOLUTION=auto`, the launcher
-checks the main display’s aspect at launch. The 14-inch and 16-inch
-MacBook Pro presets use 3024×1964 and 3456×2234 respectively. A 16:10
-screen selects 1920×1200, a 3440:1440 screen selects 3440×1440, and
-other screens use 1920×1080. A numeric `LARP_RESOLUTION` takes priority
-over auto. Higher output sizes can increase GPU load. Moving the window
-keeps the selected output until the next launch.
+Use `./start-macos.sh --play --output auto` to request the main panel’s
+native pixels at launch. If the display has no native mode flag, the
+launcher uses the current mode’s pixels. With the Rosetta launcher,
+`--output auto` or `LARP_RESOLUTION=auto` uses the same detection.
+If the display exceeds the heap or dimension limits, auto reports a
+smaller output with the same aspect. Explicit sizes are never reduced
+by the launcher. An explicit numeric `LARP_RESOLUTION` takes priority
+over auto on Rosetta.
+Moving the window keeps the selected output until the next launch.
 
 Set `LARP_PERF_OVERLAY=1` to start with the full F9 statistics panel.
 With `LARP_CAPTURE_OVERLAY=1`, diagnostic PNGs include the panel.
@@ -1794,34 +1831,47 @@ up to 64 additional predictions per loading worker.
   for this scan. Live pairs take priority and disk matches use only the
   remaining recovery slots. Check `from_disk` in the recovery log and
   `replayed` in the streaming log. Neither count confirms a faster draw.
-  On Series S and Series X with extended overlap and a recorded hitch history,
-  `LARP_MACOS_HITCH_REPLAY=1` checks the same local cache for missing
+  With extended loading overlap, Series X automatically recovers previously
+  drawn depth pipelines. A background thread reads the local stall history
+  while the title loads. It can recover a missing draw even when there are
+  no speculative predictions. This changes the order of pipeline creation
+  and leaves shaders, pipeline keys and existing caches intact. Series S
+  retains its own prediction policy and keeps disk recovery opt-in.
+
+  For comparisons on either console, `LARP_MACOS_HITCH_REPLAY=0` disables
+  disk recovery of stalls and `LARP_MACOS_HITCH_REPLAY=1` limits it to missing
   single-target depth-tested draws. This works independently of the
   six-target switch. Up to two of the eight recovery slots per worker
   go to exact disk matches before live pairs. Recorded stalls go first,
   with one slot per worker reserved for other recent draws when available.
   Among those draws, the state created just before a recorded stall
   takes priority. A frame can wait on both even when only one wait
-  reached the 500 ms recording threshold. Both experiments are
-  off by default and share a single bounded reader. A late reader is
-  skipped. With `LARP_MACOS_TRACE_REPLAY=1`, check the full keys and
+  reached this mode’s 500 ms recording threshold. The optional six-target
+  scan and depth recovery share one bounded reader. A late result is skipped.
+  With `LARP_MACOS_TRACE_REPLAY=1`, check the full keys and
   `ready` at the end of queue admission. A pending pipeline can still
   finish before first use, so compare gameplay draw waits too.
 
-  For an opt-in comparison, set `LARP_MACOS_HITCH_REPLAY=depth` in
-  place of `1`. Some shader pairs are in the creation log only with
+  The Series X default also works on Series S with
+  `LARP_MACOS_HITCH_REPLAY=depth`. Some shader pairs are in the creation log only with
   a different graphics state. The same background reader tries the
   most frequent single-target depth state from at least two distinct
   recorded stalls against the last 16,384 mesh/pixel pairs. It accepts
   only exact previous draw keys, rechecks each resolved pipeline and
   spends at most one slot per worker on those reconstructed states.
   Successful one- and three-target depth draws that wait at least
-  250 ms leave long-term hints. Six-target mesh/pixel draws qualify
-  only after a successful wait of at least 250 ms and require the full
-  original graphics state for replay. A separate local list keeps the latest
-  128 distinct depth pipelines that took at least 100 ms. Several such
-  waits can delay a single frame. The reader gives recent stalls priority
-  over the order in which materials were originally created.
+  250 ms leave long-term hints. Six-target mesh/pixel draws also qualify
+  after a successful wait of at least 250 ms and require the full original
+  graphics state. If a frame takes over 250 ms, successful waits of at least
+  50 ms that ended during that frame can also qualify. Workers can wait
+  in parallel, so only the measured frame interval triggers this rule.
+  A separate local list keeps the latest 128 distinct qualifying pipelines
+  and successful one- and three-target waits of at least 100 ms. The reader prioritizes recent waits that
+  also appear in the long-term stall history. Within each group it prefers
+  the most recent wait, regardless of when the material was created.
+  If space is tight, a measured recent wait takes priority over
+  neighbouring draws with no measured delay. This keeps the same
+  two-slot budget per worker.
 
   On a warm launch the render phases can finish before the disk reader.
   In depth and history modes the reader may finish during the first second of
@@ -1831,8 +1881,11 @@ up to 64 additional predictions per loading worker.
   then `from_disk` for the number of matches actually admitted to recovery.
 
   Depth replay still takes at most two of eight recovery slots per worker.
-  It reserves one slot per two workers for neighbouring materials when
-  available. Exact three- and six-target records share at most two stall slots.
+  Neighbouring materials get up to one slot per two workers when
+  recent measured stalls leave room. Exact three- and six-target records
+  normally share two slots. When more appear in both local histories,
+  those confirmed waits can use up to one slot per two workers, rounded
+  up, within the same budget.
   Vertex/pixel pairs require a recorded stall, an exact prior draw and
   the original graphics state, including the input layout. They never
   supply a state to another shader pair. Series X retains its own

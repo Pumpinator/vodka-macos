@@ -2,13 +2,140 @@
 //! In particular, 19acd330 reads several four-word records together, then
 //! samples two textures well before it consumes most of those records.
 
-use super::{Bin, Cast, Effect, Module, Op, V, for_each_operand};
+use super::{Bin, Cast, Effect, FxHashMap, Module, Op, V, for_each_operand};
 
 impl Module {
     pub(crate) fn schedule_metal_material_reads(&mut self) {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *ON.get_or_init(|| std::env::var("LARP_MACOS_LATE_SRV").as_deref() == Ok("1")) {
+            if self.blocks.len() > 1
+                && self
+                    .funcs
+                    .iter()
+                    .any(|f| f.name.starts_with("dx.op.sample"))
+            {
+                self.sink_material_groups();
+            }
             self.delay_material_reads();
+        }
+    }
+
+    // Some materials load whole records at entry and keep individual
+    // parameters live across dozens of texture samples. Move a read and
+    // *all* its projections together to the deepest block that still
+    // dominates their users. Never speculate, duplicate or widen a read.
+    fn sink_material_groups(&mut self) {
+        let tree = self.dominator_tree();
+        if tree.order.len() != self.blocks.len() {
+            return;
+        }
+        let mut effects = self.effects();
+        // Reuse the all-path memory proof from CSE. Also treat wave/quad
+        // operations as boundaries. A loop header starts its own region.
+        for effect in &mut effects {
+            if *effect == Effect::Lanes {
+                *effect = Effect::Writes;
+            }
+        }
+        let regions = self.memory_regions(&tree, &effects);
+        let uses = self.instruction_uses();
+        let lca = self.use_dominators(&tree);
+        let mut dest = vec![usize::MAX; self.insts.len()];
+        let mut source = vec![usize::MAX; self.insts.len()];
+        let mut projections: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut moved = false;
+        for &b in &tree.order {
+            projections.clear();
+            let mut region = regions[b];
+            // A channel outside the source block, a status query or any
+            // direct use of the aggregate makes the group incomplete.
+            for &id in &self.blocks[b].body {
+                source[id as usize] = b;
+                if let Op::Extract(V::Inst(src), 0..=3) = self.insts[id as usize].op {
+                    projections.entry(src).or_default().push(id);
+                }
+            }
+            for &id in &self.blocks[b].body {
+                match self.class(&effects, id) {
+                    Effect::Writes => {
+                        region = self.blocks.len() + id as usize;
+                        continue;
+                    }
+                    Effect::Reads => {}
+                    _ => continue,
+                }
+                let Some(lanes) = projections.get(&id) else {
+                    continue;
+                };
+                if lanes.len() != uses[id as usize] as usize || self.raw_srv_load(id).is_none() {
+                    continue;
+                }
+                let Some(to) = lanes
+                    .iter()
+                    .map(|&lane| lca[lane as usize])
+                    .filter(|&block| block != usize::MAX)
+                    .reduce(|a, b| tree.common(a, b))
+                else {
+                    continue;
+                };
+                if to == b
+                    || !Self::dominates(&tree.idom, b, to)
+                    || regions[to] != region
+                    || self.whole_quad.contains(&b) != self.whole_quad.contains(&to)
+                {
+                    continue;
+                }
+                for &lane in lanes {
+                    dest[lane as usize] = to;
+                }
+                dest[id as usize] = to;
+                moved = true;
+            }
+        }
+        if !moved {
+            return;
+        }
+
+        // Carry single-use address arithmetic with the read. Otherwise a
+        // scalar offset just takes the place of the former live parameter.
+        // Shared bases, handles and loop-invariant terms in a predecessor
+        // stay put. Walk each block backwards to include chains.
+        for &b in tree.order.iter().rev() {
+            for &id in self.blocks[b].body.iter().rev() {
+                let to = dest[id as usize];
+                if to == usize::MAX {
+                    continue;
+                }
+                for_each_operand(&self.insts[id as usize].op, |v| {
+                    let V::Inst(src) = v else { return };
+                    let op = &self.insts[src as usize].op;
+                    if source[src as usize] == b
+                        && uses[src as usize] == 1
+                        && (matches!(
+                            op,
+                            Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Shl | Bin::LShr, ..)
+                        ) || self.binary_i32_operands(op, 40).is_some())
+                    {
+                        dest[src as usize] = to;
+                    }
+                });
+            }
+        }
+        let mut prefix = vec![Vec::new(); self.blocks.len()];
+        for &b in &tree.order {
+            self.blocks[b].body.retain(|&id| {
+                let to = dest[id as usize];
+                if to != usize::MAX {
+                    prefix[to].push(id);
+                }
+                to == usize::MAX
+            });
+        }
+        for (block, mut reads) in self.blocks.iter_mut().zip(prefix) {
+            if !reads.is_empty() {
+                reads.append(&mut block.body);
+                block.body = reads;
+            }
         }
     }
 
@@ -245,6 +372,137 @@ mod tests {
         assert_eq!(old.len(), body.len());
         assert!(pos(raw) < pos(x) && pos(raw) < pos(y));
         (pos(sample), pos(raw), pos(y), pos(consumed))
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Path {
+        Join,
+        Branch,
+        EarlyUse,
+        Phi,
+        Barrier,
+        Wave,
+        BackEdge,
+        Uav,
+        Status,
+        SharedAddress,
+    }
+
+    #[test]
+    fn material_groups_require_every_lane_and_an_unbroken_path() {
+        use Path::*;
+        for path in [
+            Join,
+            Branch,
+            EarlyUse,
+            Phi,
+            Barrier,
+            Wave,
+            BackEdge,
+            Uav,
+            Status,
+            SharedAddress,
+        ] {
+            let mut s = Shader::new(false);
+            let b = s.entry;
+            let left = s.m.new_block();
+            let right = s.m.new_block();
+            let join = s.m.new_block();
+            let h = if path == Uav {
+                s.root_uav_handle(3)
+            } else {
+                s.root_srv_handle(3)
+            };
+            let undef = s.m.undef(s.t.i32);
+            let four = s.m.i32(4);
+            let mask = s.m.i8(15);
+            let offset = s.m.bin(b, Bin::Add, undef, four);
+            let raw = s.op(
+                b,
+                "rawBufferLoad.f32",
+                Attr::ReadOnly,
+                s.t.res_ret,
+                139,
+                &[h, offset, undef, mask, four],
+            );
+            let x = s.m.extract(b, raw, 0);
+            let y = s.m.extract(b, raw, 3);
+            if path == Status {
+                s.m.extract(b, raw, 4);
+            }
+            if path == SharedAddress {
+                s.m.bin(b, Bin::Add, offset, four);
+            }
+            let cond = s.m.bool(true);
+            let uv = s.m.undef(s.t.f32);
+            if path == Barrier {
+                s.op(left, "barrier", Attr::NoDuplicate, s.t.void, 80, &[four]);
+            }
+            if path == Wave {
+                s.op(
+                    right,
+                    "waveReadLaneFirst.f32",
+                    Attr::NoUnwind,
+                    s.t.f32,
+                    118,
+                    &[uv],
+                );
+            }
+            if path == EarlyUse {
+                s.m.bin(b, Bin::Add, y, uv);
+            }
+            s.m.terminate(b, Term::CondBr(cond, left, right));
+            if path == Phi {
+                let phi = s.m.phi(join, s.t.f32);
+                s.m.set_phi(phi, vec![(y, left), (uv, right)]);
+            }
+            let use_block = if path == Branch { left } else { join };
+            let result = s.m.bin(use_block, Bin::Mul, x, y);
+            s.m.terminate(left, Term::Br(join));
+            s.m.terminate(right, Term::Br(join));
+            if path == BackEdge {
+                let exit = s.m.new_block();
+                s.m.terminate(join, Term::CondBr(cond, left, exit));
+                s.m.terminate(exit, Term::Ret);
+            } else {
+                s.m.terminate(join, Term::Ret);
+            }
+            let n = s.m.blocks.iter().map(|b| b.body.len()).sum::<usize>();
+            s.m.sink_material_groups();
+            assert_eq!(n, s.m.blocks.iter().map(|b| b.body.len()).sum::<usize>());
+            let pos = |v| {
+                s.m.blocks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, block)| {
+                        block
+                            .body
+                            .iter()
+                            .position(|&id| v == V::Inst(id))
+                            .map(|j| (i, j))
+                    })
+                    .unwrap()
+            };
+            let expected = if matches!(path, Join | Branch | SharedAddress) {
+                use_block
+            } else {
+                b
+            };
+            assert_eq!(
+                pos(offset).0,
+                if path == SharedAddress { b } else { expected },
+                "{path:?}"
+            );
+            for v in [raw, x, y] {
+                assert_eq!(pos(v).0, expected, "{path:?}");
+            }
+            assert!(
+                pos(offset) < pos(raw)
+                    && pos(raw) < pos(x)
+                    && pos(x) < pos(y)
+                    && pos(y) < pos(result)
+            );
+        }
     }
 
     #[test]

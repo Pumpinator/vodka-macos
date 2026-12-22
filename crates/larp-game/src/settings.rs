@@ -382,6 +382,26 @@ pub fn output_choice(text: &str) -> Option<(u32, u32)> {
         .map(|c| size_of(c.value))
 }
 
+/// Any `WIDTHxHEIGHT` the runtime can patch the title to, or why it cannot:
+/// inside the range `larp-ultrawide` accepts and within the host's memory.
+/// The aspect is not restricted by itself.
+pub fn custom_output(text: &str) -> Result<(u32, u32), &'static str> {
+    const FORMAT: &str = "expected WIDTHxHEIGHT in whole pixels, e.g. 3000x1700";
+    // Digits alone: u32's own parser also takes a leading plus sign.
+    let side = |s: &str| {
+        s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten()
+    };
+    let (w, h) = text.trim().split_once(['x', 'X']).ok_or(FORMAT)?;
+    let (w, h) = side(w).zip(side(h)).ok_or(FORMAT)?;
+    if !(640..=7680).contains(&w) || !(360..=4320).contains(&h) {
+        return Err("the size must be from 640 to 7680 wide and from 360 to 4320 high");
+    }
+    if u64::from(w) * u64::from(h) > 14_400_000 {
+        return Err("this output needs more memory than the render-target heap has (14.4 million pixels)");
+    }
+    Ok((w, h))
+}
+
 /// When a changed value reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -1521,6 +1541,42 @@ mod tests {
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
         assert_eq!(output_choice("3441x1440"), None);
+    }
+
+    #[test]
+    fn custom_output_takes_any_aspect_inside_the_range_and_memory() {
+        let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
+        for c in def.choices {
+            assert_eq!(custom_output(c.text), Ok(size_of(c.value)), "{}", c.text);
+        }
+        for (text, size) in [
+            ("640x360", (640, 360)),
+            (" 3441X1440 ", (3441, 1440)),
+            ("1080x1080", (1080, 1080)),
+            ("1080x1920", (1080, 1920)),
+            ("2001x1237", (2001, 1237)),
+            // 16:9 above 4K has no separate UI size: 14,379,264 pixels.
+            ("5056x2844", (5056, 2844)),
+        ] {
+            assert_eq!(custom_output(text), Ok(size));
+            assert_eq!(size_of(super::size(size.0, size.1)), size);
+        }
+    }
+
+    #[test]
+    fn custom_output_rejects_malformed_out_of_range_and_oversized_values() {
+        for text in [
+            "", "auto", "1920", "1920x", "x1080", "1920x1080x1", "+1920x1080", "-1920x1080",
+            "1920.0x1080", "1920 x 1080", "4294969216x1080", "1920x4294968376",
+        ] {
+            assert!(custom_output(text).unwrap_err().starts_with("expected"), "{text}");
+        }
+        for text in ["0x0", "639x360", "640x359", "7681x1080", "1920x4321", "65536x65536"] {
+            assert!(custom_output(text).unwrap_err().starts_with("the size"), "{text}");
+        }
+        for text in ["5072x2853", "7680x2160", "7680x4320"] {
+            assert!(custom_output(text).unwrap_err().contains("memory"), "{text}");
+        }
     }
 
     #[test]

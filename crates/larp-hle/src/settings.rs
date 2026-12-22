@@ -307,6 +307,23 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
+fn uncapped_allowed(macos: bool, benchmark: Option<&std::ffi::OsStr>, route: Option<&std::ffi::OsStr>) -> bool {
+    macos && benchmark.is_none_or(|on| on == "1" && route.is_some_and(|name| name == "rush-hour"))
+}
+
+/// Shared by the title's settings and the launch evidence so the two
+/// agree when a zero override replaces a saved positive cap.
+pub fn requested_frame_rate(text: &str) -> Option<f64> {
+    if text.trim() == "0" && uncapped_allowed(
+        larp_core::host::on_macos(),
+        std::env::var_os("LARP_MACOS_BENCHMARK").as_deref(),
+        std::env::var_os("LARP_MACOS_ROUTE").as_deref(),
+    ) {
+        return Some(0.0);
+    }
+    parse_frame_rate_env(text)
+}
+
 fn parse_frame_rate_env(text: &str) -> Option<f64> {
     text.trim()
         .parse::<u32>()
@@ -326,23 +343,33 @@ fn parse_upscaler_scale_env(s: &Setting, text: &str) -> Option<f64> {
         .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
 }
 
+/// The output size `LARP_RESOLUTION`'s text asks for, the same for the
+/// title's settings, the any-resolution patches and the evidence. macOS takes
+/// custom sizes and says why one cannot be used; other hosts take the listed
+/// choices. `None` leaves the size to the title.
+pub fn requested_output(text: &str) -> Result<Option<(u32, u32)>, &'static str> {
+    requested_output_on(larp_core::host::on_macos(), text)
+}
+
+fn requested_output_on(macos: bool, text: &str) -> Result<Option<(u32, u32)>, &'static str> {
+    let t = text.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if macos {
+        larp_game::settings::custom_output(t).map(Some)
+    } else {
+        Ok(larp_game::settings::output_choice(t))
+    }
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
     let text = std::env::var(var).ok()?;
     let value = match s.target {
         Target::UpscalerScale => parse_upscaler_scale_env(s, &text),
-        // Zero is the title's uncapped mode. Only the isolated Rush Hour
-        // benchmark may opt out of the normal positive frame-rate range.
-        Target::Field { .. }
-            if var == "LARP_FRAME_RATE"
-                && text.trim() == "0"
-                && larp_core::host::on_macos()
-                && std::env::var("LARP_MACOS_BENCHMARK").as_deref() == Ok("1")
-                && std::env::var("LARP_MACOS_ROUTE").as_deref() == Ok("rush-hour") =>
-        {
-            Some(0.0)
-        }
+        Target::Field { .. } if var == "LARP_FRAME_RATE" => requested_frame_rate(&text),
         Target::Field { .. } => parse_frame_rate_env(&text),
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
@@ -381,8 +408,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        // One of the title's sizes, by its text (`2560x1440`).
-        Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // A listed size by its text (`2560x1440`), or a custom one on macOS.
+        Target::OutputSize { .. } => requested_output(&text).ok().flatten().map(|(w, h)| size(w, h)),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
         Target::TextureDetail | Target::FirstPerson => match text.trim() {
@@ -465,7 +492,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         None if var == "LARP_FRAME_RATE" => {
             tracing::warn!(
                 "settings: ignoring {var}={text}. Use an integer from 1 to 1000 FPS. \
-                 Zero does not remove the cap. To raise it above 60 FPS, set LARP_FRAME_RATE=120."
+                 Zero is available in macOS play and Rush Hour."
             );
             None
         }
@@ -724,6 +751,12 @@ pub fn load(path: PathBuf) {
     };
     let file = file::File::parse(&text);
     let mut opts = options(&path, &file);
+    // Measured routes keep the clock their results were taken with.
+    larp_gpu::frame::set_interactive_macos(
+        larp_core::host::on_macos()
+            && std::env::var_os("LARP_MACOS_BENCHMARK").is_none()
+            && std::env::var_os("VODKA_PLAY_PRESET").is_some(),
+    );
     for o in &opts {
         ours(o.def, o.written());
         if o.def.key == "frame_rate" {
@@ -751,9 +784,25 @@ pub fn load(path: PathBuf) {
     install(path, file, opts);
 }
 
+/// F10 keeps indices into a static catalog. Extend just the interactive
+/// session's row, leaving the file parser and every existing index alone.
+/// The process builds this menu once, never on a frame or a key press.
+fn play_rate_row(def: &'static Setting, value: f64) -> &'static Setting {
+    use larp_game::settings::Choice;
+    let mut choices = def.choices.to_vec();
+    if value != 0.0 && !choices.iter().any(|c| c.value == value) {
+        choices.push(Choice { text: value.to_string().leak(), value });
+    }
+    choices.push(Choice { text: "Uncapped", value: 0.0 });
+    Box::leak(Box::new(Setting { choices: choices.leak(), ..*def }))
+}
+
 fn play_defaults(opts: &mut [Opt], low_memory: bool) {
     for opt in opts {
         let Some((_, value)) = opt.env else { continue };
+        if opt.def.key == "frame_rate" {
+            opt.def = play_rate_row(opt.def, value);
+        }
         let editable = match opt.def.target {
             Target::DisplayMode => true,
             Target::FrameGeneration => !low_memory && value <= 1.0,
@@ -2075,6 +2124,116 @@ mod tests {
     }
 
     #[test]
+    fn macos_play_caps_leave_non_mac_and_measured_settings_alone() {
+        assert!(uncapped_allowed(true, None, None));
+        assert!(uncapped_allowed(true, Some("1".as_ref()), Some("rush-hour".as_ref())));
+        assert!(!uncapped_allowed(false, None, None));
+        assert!(!uncapped_allowed(true, Some("1".as_ref()), None));
+        assert!(!uncapped_allowed(true, Some("0".as_ref()), Some("rush-hour".as_ref())));
+        let declared = SETTINGS.iter().find(|d| d.key == "frame_rate").unwrap();
+        for value in [0.0, 30.0, 37.0, 144.0] {
+            let mut opts = options(Path::new("settings.ini"), &file::File::parse(""));
+            opts.retain(|o| o.def.key == "frame_rate");
+            opts[0].env = Some((value.to_string(), value));
+            play_defaults(&mut opts, false);
+            let rate = &opts[0];
+            assert!(rate.env.is_none() && rate.session_default.is_some());
+            assert_eq!(rate.written(), Some(value));
+            assert_eq!(rate.def.choices[..declared.choices.len()], *declared.choices);
+            assert_eq!(rate.def.choices.iter().filter(|c| c.value == value).count(), 1);
+            assert_eq!(rate.def.choices.last().unwrap().text, "Uncapped");
+        }
+        assert_eq!(parse(declared, "uncapped"), None);
+    }
+
+    #[test]
+    fn uncapped_session_is_editable_in_f10_and_never_saved() {
+        // The menu and its queue are global: check them in a child of its own.
+        const CHILD: &str = "LARP_TEST_UNCAPPED_SESSION";
+        if std::env::var(CHILD).is_err() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .env("LARP_FRAME_RATE", "0")
+                .env("VODKA_PLAY_PRESET", "standard")
+                .env_remove("LARP_MACOS_BENCHMARK")
+                .env_remove("LARP_MACOS_ROUTE")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let declared = SETTINGS.iter().find(|d| d.key == "frame_rate").unwrap();
+        // Other hosts still reject zero, even with the launcher's signal.
+        assert_eq!(env(declared).map(|e| e.1), larp_core::host::on_macos().then_some(0.0));
+
+        let path = std::env::temp_dir().join(format!("larp-uncapped-{}.ini", std::process::id()));
+        let text = "[picture]\nframe_rate = 60\n";
+        std::fs::write(&path, text).unwrap();
+        let press = |action| {
+            assert!(input(action, true));
+            input(0, false);
+        };
+        let rate = |check: &dyn Fn(&mut Opt)| check(&mut state().as_mut().unwrap().opts[0]);
+        for low_memory in [false, true] {
+            let file = file::File::parse(text);
+            let mut opts = options(&path, &file);
+            opts.retain(|o| o.def.key == "frame_rate");
+            opts[0].env = Some(("0".to_owned(), 0.0));
+            play_defaults(&mut opts, low_memory);
+            assert!(opts[0].env.is_none() && opts[0].session_default.is_some());
+            *state() = Some(State {
+                path: path.clone(),
+                file,
+                opts,
+                menu: menu::Menu::default(),
+                manager: None,
+                live: true,
+                applied: false,
+            });
+
+            // The title's own block gets the zero, over its 30 and the file's 60.
+            let mut block = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+            let block = block.as_mut_ptr().cast::<u8>();
+            // SAFETY: a zeroed, writable block of BLOCK_SIZE bytes.
+            unsafe {
+                put(block, declared.target, 30.0);
+                applying(block);
+                assert_eq!(get(block, declared.target), Some(0.0));
+            }
+
+            press(TOGGLE);
+            press(NEXT_PAGE); // Display, with the frame-rate row alone.
+            press(RIGHT);
+            // Leaving the tab commits the pending step. Go back to the empty
+            // Graphics tab: Controls would read the player's bindings.
+            press(PREV_PAGE);
+            rate(&|o| {
+                o.running = o.queued.take().expect("a live change");
+                assert_eq!(o.written(), Some(20.0));
+            });
+            press(NEXT_PAGE);
+            press(RESET);
+            rate(&|o| {
+                assert_eq!(o.queued, Some(o.session_default));
+                o.running = o.queued.take().unwrap();
+                assert_eq!(o.written(), Some(0.0));
+                assert_eq!(o.text(o.running), "Uncapped");
+            });
+            press(TOGGLE);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        *state() = None;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn frame_rate_uses_the_effective_setting_and_keeps_the_title_default_separate() {
         let file = file::File::parse("[picture]\nframe_rate = 30\nframe_rate = 40\nframe_rate = 45\n");
         let mut opts = options(Path::new("settings.ini"), &file);
@@ -2528,6 +2687,31 @@ mod tests {
             (run.size, run.fell_back, size(b)),
             ((1920, 1080), false, (1920, 1080))
         );
+    }
+
+    #[test]
+    fn custom_output_sizes_are_macos_only_and_reach_the_block() {
+        for macos in [false, true] {
+            for text in ["", " Auto ", "default"] {
+                assert_eq!(requested_output_on(macos, text), Ok(None));
+            }
+            assert_eq!(requested_output_on(macos, "3440X1440"), Ok(Some((3440, 1440))));
+        }
+        assert_eq!(requested_output_on(false, "3441x1440"), Ok(None));
+        assert!(requested_output_on(true, "7680x4320").is_err());
+        assert!(requested_output_on(true, "wide").is_err());
+
+        let (w, h) = requested_output_on(true, "3441x1440").unwrap().unwrap();
+        let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
+        let Target::OutputSize { width_at, height_at } = def.target else { panic!() };
+        let mut block = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = block.as_mut_ptr().cast::<u8>();
+        // SAFETY: a zeroed block of BLOCK_SIZE bytes; the table's offsets lie inside it.
+        unsafe {
+            super::put(block, def.target, size(w, h));
+            assert_eq!(read(block, width_at, Kind::U32), 3441.0);
+            assert_eq!(read(block, height_at, Kind::U32), 1440.0);
+        }
     }
 
     #[test]

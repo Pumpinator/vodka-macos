@@ -215,6 +215,24 @@ pub fn host_covers(o: &Options) -> bool {
     }
 }
 
+/// An explicit output can fit while the usual supersampled interface does
+/// not (e.g. a portrait panel would get a 3840×6827 HUD). Fit only that
+/// auxiliary plane, preserving the requested output, camera and aspect.
+/// The caller still checks host_covers before starting the patcher.
+pub(crate) fn explicit_output(res: (u32, u32)) -> Options {
+    let mut o = Options { res: Some(res), hosted: true, ..Default::default() };
+    let (w, h) = res;
+    let area = u64::from(w) * u64::from(h);
+    if area > 0 && area <= 14_400_000 && !host_covers(&o) {
+        // Leave room for rounding each dimension to whole pixels. Never
+        // scale the UI below the output's own resolution.
+        let factor = (14_400_000.0 / area as f64).sqrt();
+        let k = (factor - 1.0 / w.min(h) as f64).max(1.0);
+        o.hud_scale = Some(ui_scale(w, h) / k);
+    }
+    o
+}
+
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
 fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, hosted: bool, read: Read) -> Option<Vec<Patch>> {
@@ -527,6 +545,11 @@ fn hud_k(o: &Options) -> Option<f64> {
     let k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
     if (k - 1.0).abs() > 1e-3 {
         return Some(k);
+    }
+    // At the heap limit even the usual 1% pause-map adjustment would
+    // overflow. Keep the scaled UI path active with a 1:1 plane instead.
+    if o.hosted && o.hud_scale.is_some() && rx as f64 * ry as f64 * 1.01 * 1.01 > 14_400_000.0 {
+        return Some(1.0);
     }
     // VI-Ultrawide b97f616: the scaled UI path also aligns the pause map ring off 16:9.
     (rx * 9 != ry * 16).then_some(1.01)

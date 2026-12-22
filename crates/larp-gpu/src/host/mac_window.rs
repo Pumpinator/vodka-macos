@@ -16,6 +16,11 @@ pub(super) const CHECK_SIZE: usize = 4;
 
 fn requested_size(text: &str) -> Option<(u32, u32)> {
     let (w, h) = text.trim().split_once(['x', 'X'])?;
+    // As larp_game::settings::custom_output, which also checks the memory
+    // and stops the launch before there is a window.
+    if !w.bytes().chain(h.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let size = (w.parse().ok()?, h.parse().ok()?);
     matches!(size, (640..=7680, 360..=4320)).then_some(size)
 }
@@ -212,6 +217,11 @@ mod tests {
         assert_eq!(requested_size(" 1920X1080 "), Some((1920, 1080)));
         assert_eq!(requested_size("0x1080"), None);
         assert_eq!(requested_size("auto"), None);
+        assert_eq!(requested_size("3441x1440"), Some((3441, 1440)));
+        assert_eq!(requested_size("640x360"), Some((640, 360)));
+        for text in ["639x360", "640x359", "7681x1080", "1920x4321", "+1920x1080", "x1080"] {
+            assert_eq!(requested_size(text), None, "{text}");
+        }
         let tile = RECT {
             left: 0,
             top: 65,
@@ -224,6 +234,9 @@ mod tests {
             (3024, 1964),
             (3456, 2234),
             (3440, 1440),
+            (3441, 1440),
+            (2001, 1237),
+            (1080, 1080),
         ] {
             let r = bounds(tile, (0, 31), size, Layout::Current).unwrap();
             assert_eq!(bounds(r, (0, 31), size, Layout::Current), Some(r));

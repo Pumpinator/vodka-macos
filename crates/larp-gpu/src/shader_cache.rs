@@ -396,6 +396,67 @@ fn build() -> Arc<BuildState> {
     }
 }
 
+/// A warm manifest can skip describing a pipeline entirely. Save its validated
+/// optional mesh/pixel pair together so the first draw can reopen the same blob
+/// even after a restart or the in-memory link cache was dropped under pressure.
+pub(crate) struct MeshPair<'a> {
+    disk: &'a Cache,
+    key: CacheKey,
+    generation: u64,
+}
+
+fn pair_key(source: [CacheKey; 2], dxil: &([u8; 32], [u8; 32])) -> CacheKey {
+    let mut bytes = [0; 128];
+    bytes[..32].copy_from_slice(source[0].as_bytes());
+    bytes[32..64].copy_from_slice(source[1].as_bytes());
+    bytes[64..96].copy_from_slice(&dxil.0);
+    bytes[96..].copy_from_slice(&dxil.1);
+    CacheKey::for_version("metal.mesh-pair", 1, &bytes)
+}
+
+pub(crate) fn mesh_pair(
+    mesh: &[u8],
+    pixel: &[u8],
+    quad: bool,
+    dxil: &([u8; 32], [u8; 32]),
+) -> Option<MeshPair<'static>> {
+    let disk = &CACHE.disk.get()?.cache;
+    let state = build();
+    if !state.ready {
+        return None;
+    }
+    let source = |bytes: &[u8], variant| translation_key(&state, bytes, variant, Strips::default()).source;
+    let ps = if quad { Variant::Quad } else { Variant::Base };
+    let key = pair_key([source(mesh, Variant::Base), source(pixel, ps)], dxil);
+    Some(MeshPair { disk, key, generation: state.generation })
+}
+
+impl MeshPair<'_> {
+    pub(crate) fn read(&self) -> Option<(HostShader, HostShader)> {
+        let data = std::fs::read(self.disk.path_for(&self.key)).ok()?;
+        let (length, body) = data.split_first_chunk::<4>()?;
+        let (ms, ps) = body.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+        let pair = (decode(&self.key, ms)?, decode(&self.key, ps)?);
+        (self.generation == emit::settings_generation()).then_some(pair)
+    }
+
+    pub(crate) fn store(&self, mesh: &HostShader, pixel: &HostShader) -> bool {
+        if self.generation != emit::settings_generation() {
+            return false;
+        }
+        let ms = bind_body(&self.key, encode_body(mesh));
+        let ps = bind_body(&self.key, encode_body(pixel));
+        let Ok(length) = u32::try_from(ms.len()) else { return false };
+        let data = [&length.to_le_bytes()[..], &ms, &ps].concat();
+        if let Err(error) = self.disk.store(&self.key, &data) {
+            CACHE.store_failures.fetch_add(1, Ordering::Relaxed);
+            CACHE.warn_write.call_once(|| tracing::warn!(%error, "mesh pair cache write failed"));
+            return false;
+        }
+        true
+    }
+}
+
 pub(crate) fn translation_settings() -> [u8; 32] {
     build().settings_hash
 }
@@ -1540,6 +1601,36 @@ mod tests {
             raw_uav_shift_base: 0,
             packed_shifts: false,
         }
+    }
+
+    #[test]
+    fn linked_mesh_pair_survives_restart_but_rejects_wrong_inputs_and_partial_writes() {
+        let f = Fixture::new("mesh-pair");
+        let sources = [Fixture::key(), CacheKey::for_version("pixel", 1, b"ps")];
+        let key = pair_key(sources, &([1; 32], [2; 32]));
+        assert_ne!(key, pair_key([sources[1], sources[0]], &([1; 32], [2; 32])));
+        assert_ne!(key, pair_key(sources, &([1; 32], [3; 32])));
+        let generation = emit::settings_generation();
+        let disk = &f.cache.disk.get().unwrap().cache;
+        let pair = MeshPair { disk, key, generation };
+        assert!(pair.read().is_none());
+        let (mesh, mut pixel) = (shader(), shader());
+        pixel.dxil.push(42);
+        let stale = MeshPair { disk, key, generation: generation.wrapping_sub(1) };
+        assert!(!stale.store(&mesh, &pixel));
+        assert!(pair.read().is_none());
+        assert!(pair.store(&mesh, &pixel));
+        let reopened = Cache::open(f.root.clone()).unwrap();
+        let pair = MeshPair { disk: &reopened, key, generation };
+        assert_eq!(pair.read(), Some((mesh, pixel)));
+        let path = reopened.path_for(&key);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.pop();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(pair.read().is_none());
+        bytes[..4].fill(255);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(pair.read().is_none());
     }
 
     #[test]

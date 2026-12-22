@@ -7,7 +7,9 @@
 //!
 //! A pair Metal counts over its limit of mesh outputs is linked further
 //! ([`link_mesh_read`]): by what the pixel program reads, and by which of the
-//! mesh program's clip distances can clip.
+//! mesh program's clip distances can clip. With the opt-in a pair under the limit is linked by
+//! what the pixel program reads too, where Metal then counts fewer bytes for it; its clip
+//! distances stay as they are.
 use super::{
     HostShader,
     container::{self, SigElement},
@@ -252,6 +254,75 @@ fn contract_for_inputs(base: &[u8], linked: &[u8], inputs: &[SigElement]) -> Res
         && outputs(&a, FourCC::ISG1)? == outputs(&b, FourCC::ISG1)?)
 }
 
+/// Estimate the best layout from signatures before spending a second translation on
+/// a pair that already fits. Dropping a component can *increase* alignment padding.
+/// The linked PSV remains authoritative and is checked before accepting the pair.
+fn shrinks(base: &[u8], inputs: &[SigElement], before: u32) -> Result<bool, ShaderError> {
+    use super::mesh_size::least_total;
+    let c = Container::parse(base)?;
+    let p = c.part(FourCC::PSV0).ok_or(ShaderError::Malformed("missing mesh PSV"))?;
+    let limits = u32_at(p.data, 16)?;
+    let mut vertex = outputs(&c, FourCC::OSG1)?;
+    let mut primitive = outputs(&c, FourCC::PSG1)?;
+    let n = vertex.len() + primitive.len();
+    vertex.retain(|o| keep_declared(o, inputs));
+    primitive.retain(|o| keep_declared(o, inputs));
+    let removed = n != vertex.len() + primitive.len();
+    let smaller = |v: &[SigElement]| least_total(v, &primitive, limits & 0xffff, limits >> 16) < before;
+    if removed && smaller(&vertex) {
+        return Ok(true);
+    }
+    let mut packed = false;
+    for output in &mut vertex {
+        if let Some(mask) = partial_read(output, inputs) {
+            output.cols = mask.count_ones() as u8;
+            packed = true;
+        }
+    }
+    Ok(packed && smaller(&vertex))
+}
+
+/// Whether a pair linked by what its pixel program reads may stand in for a pair that is under
+/// Metal's limit as it is: the mesh program's geometry and every system output are the same,
+/// its other outputs are some of those it had, from the same registers and no wider, and the
+/// pixel program has the same system inputs, the same targets and the same run-time
+/// information. That last holds whether it runs once a sample, which an input nothing reads
+/// can decide by its interpolation alone.
+fn read_contract(base: &[u8], linked: &[u8], base_pixel: &[u8], linked_pixel: &[u8]) -> Result<bool, ShaderError> {
+    let (a, b) = (Container::parse(base)?, Container::parse(linked)?);
+    let (p, q) = (Container::parse(base_pixel)?, Container::parse(linked_pixel)?);
+    let system = |els: &[SigElement]| -> Vec<SigElement> { els.iter().filter(|e| keep_declared(e, &[])).cloned().collect() };
+    for tag in [FourCC::OSG1, FourCC::PSG1] {
+        let (was, now) = (outputs(&a, tag)?, outputs(&b, tag)?);
+        let from_was = |o: &SigElement| was.iter().any(|w| o.cols <= w.cols && SigElement { cols: w.cols, ..o.clone() } == *w);
+        if system(&was) != system(&now) || !now.iter().all(from_was) {
+            return Ok(false);
+        }
+    }
+    if system(&outputs(&p, FourCC::ISG1)?) != system(&outputs(&q, FourCC::ISG1)?)
+        || outputs(&p, FourCC::OSG1)? != outputs(&q, FourCC::OSG1)?
+        || outputs(&a, FourCC::ISG1)? != outputs(&b, FourCC::ISG1)?
+    {
+        return Ok(false);
+    }
+    let info = |c: &Container<'_>| -> Result<Option<[u8; 52]>, ShaderError> {
+        let d = c.part(FourCC::PSV0).ok_or(ShaderError::Malformed("missing PSV"))?.data;
+        Ok(d.first_chunk::<52>().copied().filter(|d| d[..4] == 48u32.to_le_bytes()))
+    };
+    let (Some(am), Some(bm), Some(pp), Some(qp)) = (info(&a)?, info(&b)?, info(&p)?, info(&q)?) else {
+        return Ok(false);
+    };
+    // Everything but the counts of the elements and of their registers, which follow the
+    // signatures compared above.
+    Ok(am[4..30] == bm[4..30]
+        && am[31..33] == bm[31..33]
+        && am[35] == bm[35]
+        && am[37..] == bm[37..]
+        && pp[4..32] == qp[4..32]
+        && pp[33..35] == qp[33..35]
+        && pp[36..] == qp[36..])
+}
+
 thread_local! {
     /// The paired pixel shader's declared inputs while [`link_mesh_declared`]
     /// translates; `None` (no linking) for every other translation.
@@ -284,7 +355,7 @@ pub(super) fn apply(shader: &mut Shader) -> Result<(), &'static str> {
         return unread_inputs_out(shader);
     }
     INPUTS.with_borrow(|scope| match scope {
-        Some(inputs) if shader.mesh.is_some() => link_outputs(shader, inputs),
+        Some(inputs) if shader.mesh.is_some() => link_outputs(shader, inputs, super::host_metal()),
         _ => Ok(()),
     })
 }
@@ -359,6 +430,15 @@ fn read_of(o: &SigElement, inputs: &[SigElement]) -> Option<u8> {
     ((i.row, i.col) == (o.row, o.col)).then_some(i.usage & 0xf)
 }
 
+fn partial_read(o: &SigElement, inputs: &[SigElement]) -> Option<u8> {
+    if o.kind != 0 || o.half || o.row.is_none() || o.cols == 0 {
+        return None;
+    }
+    let whole = (1u8 << o.cols.min(4)) - 1;
+    let read = read_of(o, inputs)? & whole;
+    (read != 0 && read != whole).then_some(read)
+}
+
 /// The arbitrary vertex outputs of a mesh program that lose the columns its pixel program does
 /// not read, each as its place among the vertex outputs and the columns it keeps (a bit a
 /// column, from the element's first). Asked as [`idle_clip`] is, with what that named
@@ -372,38 +452,59 @@ fn read_of(o: &SigElement, inputs: &[SigElement]) -> Option<u8> {
 /// The title's lit-transform programs with one texture coordinate more take 272 bytes a
 /// vertex, 260 with the one clip distance; their pixel program reads x, y and w of one output
 /// of four columns, and with that output as three they take the 256 that fit.
+///
+/// A program under the limit as it is ([`within_limit`]) is linked only to be smaller: its
+/// outputs are packed where that makes the least size smaller, and else all stay whole. An
+/// element of three columns is aligned to 12 bytes, so packing can also cost bytes.
 fn unread_columns(shader: &Shader, inputs: &[SigElement], narrowed: &[(usize, u8)]) -> Vec<(usize, u8)> {
     let Some(mesh) = shader.mesh else {
         return Vec::new();
     };
-    let vertex: Vec<SigElement> = shader
-        .outputs
-        .iter()
-        .enumerate()
-        .filter(|(_, o)| keep_declared(o, inputs))
-        .map(|(at, o)| SigElement { cols: narrowed.iter().find(|n| n.0 == at).map_or(o.cols, |n| n.1), ..o.clone() })
-        .filter(|o| o.cols != 0)
-        .collect();
     let primitive: Vec<SigElement> = shader.prims.iter().filter(|o| keep_declared(o, inputs)).cloned().collect();
-    if super::mesh_size::least_total(&vertex, &primitive, mesh.max_vertices, mesh.max_primitives) <= super::mesh_size::LIMIT {
+    let least = |packed: &[(usize, u8)]| {
+        let cols = |at: usize, o: &SigElement| match packed.iter().find(|n| n.0 == at) {
+            Some(&(_, mask)) => mask.count_ones() as u8,
+            None => narrowed.iter().find(|n| n.0 == at).map_or(o.cols, |n| n.1),
+        };
+        let vertex: Vec<SigElement> = shader
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| keep_declared(o, inputs))
+            .map(|(at, o)| SigElement { cols: cols(at, o), ..o.clone() })
+            .filter(|o| o.cols != 0)
+            .collect();
+        super::mesh_size::least_total(&vertex, &primitive, mesh.max_vertices, mesh.max_primitives)
+    };
+    let (small, whole_bytes) = (within_limit(shader), least(&[]));
+    if !small && whole_bytes <= super::mesh_size::LIMIT {
         return Vec::new();
     }
-    let unread = |(at, o): (usize, &SigElement)| {
-        if o.kind != 0 || o.half || o.row.is_none() || o.cols == 0 {
-            return None;
-        }
-        let whole = (1u8 << o.cols.min(4)) - 1;
-        let read = read_of(o, inputs)? & whole;
-        (read != 0 && read != whole).then_some((at, read))
-    };
-    shader.outputs.iter().enumerate().filter_map(unread).collect()
+    let packed: Vec<_> = shader.outputs.iter().enumerate()
+        .filter_map(|(at, o)| partial_read(o, inputs).map(|mask| (at, mask))).collect();
+    if small && least(&packed) >= whole_bytes {
+        return Vec::new();
+    }
+    packed
 }
 
-fn link_outputs(shader: &mut Shader, inputs: &[SigElement]) -> Result<(), &'static str> {
+/// Whether the outputs of a mesh program, all of them in the order they are declared, are
+/// within Metal's limit.
+fn within_limit(shader: &Shader) -> bool {
+    use super::mesh_size::{LIMIT, record_bytes, total_bytes};
+    shader.mesh.is_some_and(|mesh| {
+        total_bytes(record_bytes(&shader.outputs), record_bytes(&shader.prims), mesh.max_vertices, mesh.max_primitives) <= LIMIT
+    })
+}
+
+/// `metal`: whether the host counts as Metal.
+fn link_outputs(shader: &mut Shader, inputs: &[SigElement], metal: bool) -> Result<(), &'static str> {
     use super::bitcode::Kept;
     // For a pair linked by what its pixel program reads on a host that counts as Metal: what
     // else goes where leaving out the unread outputs is not enough.
-    let further = IDLE_CLIP_OUT.get() && super::host_metal();
+    let further = IDLE_CLIP_OUT.get() && metal;
+    // One that fits as it is, is linked to be smaller: its outputs take their smallest order.
+    let fit = if further && within_limit(shader) { super::mesh_size::fit_smallest } else { super::mesh_size::fit };
     let narrowed = if further { idle_clip(shader, inputs)? } else { Vec::new() };
     let packed = if further { unread_columns(shader, inputs, &narrowed) } else { Vec::new() };
     if further {
@@ -440,11 +541,11 @@ fn link_outputs(shader: &mut Shader, inputs: &[SigElement]) -> Result<(), &'stat
     // On a host that counts as Metal, what is left is put in the order in which it is smallest
     // again: the order chosen for all the outputs (`mesh_size::fit`, before the program was
     // lowered) need not be the smallest for those that stay.
-    if super::host_metal()
+    if metal
         && let Some(mesh) = shader.mesh
     {
         let (was_vertex, was_primitive) = (shader.outputs.clone(), shader.prims.clone());
-        if super::mesh_size::fit(&mut shader.outputs, &mut shader.prims, mesh.max_vertices, mesh.max_primitives).is_some() {
+        if fit(&mut shader.outputs, &mut shader.prims, mesh.max_vertices, mesh.max_primitives).is_some() {
             let moved = |map: &mut Vec<Option<Kept>>, was: &[SigElement], now: &[SigElement]| {
                 for kept in map.iter_mut().flatten() {
                     let element = was.get(kept.id as usize).ok_or("a mesh output outside its signature")?;
@@ -461,7 +562,7 @@ fn link_outputs(shader: &mut Shader, inputs: &[SigElement]) -> Result<(), &'stat
     // declaration can exceed the DXIL budget. Check the final declaration
     // before serialization. The Metal layout check at PSO creation still
     // accounts for alignment and padding separately.
-    if super::host_metal() && let Some(mesh) = shader.mesh
+    if metal && let Some(mesh) = shader.mesh
         && container::mesh_output_bytes(&shader.outputs, &shader.prims, mesh.max_vertices, mesh.max_primitives)
             > container::MESH_OUTPUT_LIMIT
     {
@@ -580,8 +681,38 @@ pub fn link_mesh_read(
     translated: &[u8],
     quad: bool,
 ) -> Result<(HostShader, HostShader), ShaderError> {
+    link_pair(mesh, pixel, translated, quad, None)
+}
+
+/// A pair already within Metal's limit. Check size before and after translation, and
+/// preserve its system outputs, stage signatures, sample rate and geometry.
+pub fn link_mesh_smaller(
+    mesh: &[u8],
+    base: &[u8],
+    pixel: &[u8],
+    translated: &[u8],
+    quad: bool,
+) -> Result<(HostShader, HostShader), ShaderError> {
+    let bytes = mesh_metal_bytes(base)?;
+    if bytes > super::mesh_size::LIMIT {
+        return Err(ShaderError::Unsupported { offset: 0, what: "an oversized mesh in the optional link path" });
+    }
+    link_pair(mesh, pixel, translated, quad, Some((base, bytes)))
+}
+
+fn link_pair(
+    mesh: &[u8],
+    pixel: &[u8],
+    translated: &[u8],
+    quad: bool,
+    smaller: Option<(&[u8], u32)>,
+) -> Result<(HostShader, HostShader), ShaderError> {
     const MISMATCH: ShaderError =
         ShaderError::Unsupported { offset: 0, what: "a linked mesh and pixel pair whose signatures do not match" };
+    let inputs = read_inputs(translated)?;
+    if let Some((base, bytes)) = smaller && !shrinks(base, &inputs, bytes)? {
+        return Err(ShaderError::Unsupported { offset: 0, what: "a mesh program with no predicted packing savings" });
+    }
     let (linked_mesh, packed) = {
         struct Restore;
         impl Drop for Restore {
@@ -593,9 +724,12 @@ pub fn link_mesh_read(
         IDLE_CLIP_OUT.set(true);
         PACKED.set(Vec::new());
         let _restore = Restore;
-        let linked = scoped_translate(mesh, read_inputs(translated)?)?;
+        let linked = scoped_translate(mesh, inputs)?;
         (linked, PACKED.take())
     };
+    if let Some((_, bytes)) = smaller && mesh_metal_bytes(&linked_mesh.dxil)? >= bytes {
+        return Err(ShaderError::Unsupported { offset: 0, what: "a linked mesh program no smaller than before" });
+    }
     let written = {
         let m = Container::parse(&linked_mesh.dxil)?;
         [outputs(&m, FourCC::OSG1)?, outputs(&m, FourCC::PSG1)?].concat()
@@ -624,6 +758,9 @@ pub fn link_mesh_read(
         if !matched {
             return Err(MISMATCH);
         }
+    }
+    if let Some((base, _)) = smaller && !read_contract(base, &linked_mesh.dxil, translated, &linked_pixel.dxil)? {
+        return Err(MISMATCH);
     }
     Ok((linked_mesh, linked_pixel))
 }
@@ -896,6 +1033,161 @@ mod tests {
         let mut halves = mesh_storing(&outputs, [None, Some(0.0), Some(0.0), Some(0.0)]);
         halves.outputs[2].half = true;
         assert_eq!(unread_columns(&halves, &inputs, &[(1, 1)]), []);
+    }
+
+    /// A small mesh program: a position and `widths` of float outputs, a register each.
+    fn small_outputs(widths: &[u8]) -> Vec<SigElement> {
+        let el = |name: &str, index: u32, kind: u8, row: u32, cols: u8| SigElement {
+            row: Some(row),
+            cols,
+            usage: (1 << cols) - 1,
+            ..sig(name, index, kind)
+        };
+        let mut outputs = vec![el("SV_Position", 0, 3, 0, 4)];
+        outputs.extend(widths.iter().enumerate().map(|(n, &cols)| el("TEXCOORD", n as u32, 0, 1 + n as u32, cols)));
+        outputs
+    }
+
+    /// Under Metal's limit an output is packed to the columns read only where the record is
+    /// smaller for it: three columns are aligned to 12 bytes and can take more than four.
+    #[test]
+    fn outputs_under_the_limit_are_packed_only_where_the_record_shrinks() {
+        use super::super::mesh_size::least_total;
+        let packed = |widths: &[u8], read: u8| {
+            let outputs = small_outputs(widths);
+            let mut inputs = outputs.clone();
+            inputs[1].usage = read;
+            let shader = mesh_storing(&outputs, [None; 4]);
+            assert!(within_limit(&shader));
+            unread_columns(&shader, &inputs, &[])
+        };
+        assert_eq!(packed(&[4, 2], 0b1001), [(1, 0b1001)]);
+        assert_eq!(packed(&[4, 2], 0b1111), []);
+        assert_eq!(least_total(&small_outputs(&[4]), &[], 128, 128), 32 * 128);
+        assert_eq!(least_total(&small_outputs(&[3]), &[], 128, 128), 36 * 128);
+        assert_eq!(packed(&[4], 0b0111), []);
+    }
+
+    /// The whole link of a small program: the output is packed, the outputs take their
+    /// smallest order with their registers as they were, and the stores follow.
+    #[test]
+    fn a_small_mesh_is_packed_reordered_and_its_stores_follow() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                IDLE_CLIP_OUT.set(false);
+                PACKED.set(Vec::new());
+            }
+        }
+        let outputs = small_outputs(&[4, 1, 4]);
+        let mut inputs = outputs.clone();
+        inputs[1].usage = 0b1011;
+        let mut shader = mesh_storing(&outputs, [None; 4]);
+        assert_eq!(super::super::mesh_size::record_bytes(&shader.outputs), 64);
+        let _restore = Restore;
+        IDLE_CLIP_OUT.set(true);
+        link_outputs(&mut shader, &inputs, true).unwrap();
+        assert_eq!(super::super::mesh_size::record_bytes(&shader.outputs), 48);
+        let now: Vec<_> = shader.outputs.iter().map(|o| (o.kind, o.index, o.row, o.cols, o.usage)).collect();
+        assert_eq!(
+            now,
+            [(3, 0, Some(0), 4, 0b1111), (0, 2, Some(3), 4, 0b1111), (0, 1, Some(2), 1, 0b1), (0, 0, Some(1), 3, 0b111)]
+        );
+        assert_eq!(PACKED.take(), [Packed { name: "TEXCOORD".into(), index: 0, mask: 0b1011 }]);
+        // Every store was to output 1, all four columns: those left are to its new place, the
+        // fourth column's now to the third.
+        assert_eq!(shader.m.clip_columns_at_work(3), Ok(3));
+        // Not linked by what is read, or not for Metal: nothing is packed or moved.
+        for (reads, metal) in [(false, true), (true, false)] {
+            IDLE_CLIP_OUT.set(reads);
+            let mut whole = mesh_storing(&outputs, [None; 4]);
+            link_outputs(&mut whole, &inputs, metal).unwrap();
+            assert!(whole.outputs.iter().all(|o| outputs.contains(o)) && whole.outputs.len() == outputs.len());
+        }
+    }
+
+    fn mesh_container(elements: &[SigElement], max_primitives: u32) -> Vec<u8> {
+        let psv = container::psv(&container::Psv {
+            deps: None,
+            stage: 13,
+            flag: false,
+            inputs: &[],
+            outputs: elements,
+            prims: &[],
+            mesh: Some((super::super::shader::Mesh { max_vertices: 128, max_primitives, topology: 2 }, 0)),
+            geometry: None,
+            bindings: &[],
+            threads: [128, 1, 1],
+            wave_size: None,
+        });
+        let signature = container::signature(elements, false);
+        container::build(&[(b"PSV0", psv.as_slice()), (b"OSG1", signature.as_slice())])
+    }
+
+    fn pixel_container(inputs: &[SigElement], targets: &[SigElement]) -> Vec<u8> {
+        let psv = container::psv(&container::Psv {
+            deps: None,
+            stage: 0,
+            flag: false,
+            inputs,
+            outputs: targets,
+            prims: &[],
+            mesh: None,
+            geometry: None,
+            bindings: &[],
+            threads: [0; 3],
+            wave_size: None,
+        });
+        let (i, o) = (container::signature(inputs, true), container::signature(targets, false));
+        container::build(&[(b"PSV0", psv.as_slice()), (b"ISG1", i.as_slice()), (b"OSG1", o.as_slice())])
+    }
+
+    /// A pair is linked to be smaller only where its pixel program leaves something unread.
+    #[test]
+    fn only_a_mesh_with_something_unread_is_linked_to_be_smaller() {
+        let outputs = small_outputs(&[4, 2]);
+        let mesh = mesh_container(&outputs, 128);
+        let unread = |first: u8, second: u8| {
+            let mut inputs = outputs.clone();
+            (inputs[1].usage, inputs[2].usage) = (first, second);
+            let pixel = pixel_container(&inputs, &[sig("SV_Target", 0, 16)]);
+            shrinks(&mesh, &read_inputs(&pixel).unwrap(), mesh_metal_bytes(&mesh).unwrap()).unwrap()
+        };
+        assert!(!unread(0b1111, 0b11));
+        assert!(unread(0b0011, 0b11));
+        assert!(unread(0b1111, 0));
+
+        // A 3-component varying would cost 36 bytes with padding instead of 32.
+        let mut inputs = small_outputs(&[4]);
+        let base = mesh_container(&inputs, 128);
+        inputs[1].usage = 0b0111;
+        assert!(!shrinks(&base, &inputs, mesh_metal_bytes(&base).unwrap()).unwrap());
+    }
+
+    /// What a pair linked to be smaller must keep.
+    #[test]
+    fn read_contract_keeps_geometry_system_values_registers_and_sample_rate() {
+        let outputs = small_outputs(&[4, 2]);
+        let target = [sig("SV_Target", 0, 16)];
+        let mut fewer = outputs[..2].to_vec();
+        (fewer[1].cols, fewer[1].usage) = (2, 0b11);
+        let (mesh, pixel) = (mesh_container(&outputs, 128), pixel_container(&outputs, &target));
+        let (good_mesh, good_pixel) = (mesh_container(&fewer, 128), pixel_container(&fewer, &target));
+        let holds = |m: &[u8], p: &[u8]| read_contract(&mesh, m, &pixel, p).unwrap();
+        assert!(holds(&good_mesh, &good_pixel));
+        assert!(!holds(&mesh_container(&fewer, 64), &good_pixel));
+        assert!(!holds(&mesh_container(&fewer[1..], 128), &good_pixel));
+        let mut moved = fewer.clone();
+        moved[1].row = Some(5);
+        assert!(!holds(&mesh_container(&moved, 128), &good_pixel));
+        assert!(!holds(&good_mesh, &pixel_container(&fewer[1..], &target)));
+        assert!(!holds(&good_mesh, &pixel_container(&fewer, &[])));
+        // The unread input was interpolated per sample: without it the program would run once
+        // a pixel.
+        let mut sampled = outputs.clone();
+        sampled[2].interp = 6;
+        let sampled = pixel_container(&sampled, &target);
+        assert!(!read_contract(&mesh, &good_mesh, &sampled, &good_pixel).unwrap());
     }
 
     /// The pixel program follows what the mesh program packed: the columns kept of an input

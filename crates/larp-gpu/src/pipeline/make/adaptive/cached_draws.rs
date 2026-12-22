@@ -35,14 +35,14 @@ impl Reader {
     }
 }
 
-pub(super) fn start(workers: usize, mut hitches: HashSet<String>) -> Option<Reader> {
+pub(super) fn start(
+    workers: usize,
+    loaded_hitches: Option<HashSet<String>>,
+    mode: HitchReplay,
+) -> Option<Reader> {
     let six_targets = std::env::var("LARP_MACOS_CACHED_DRAWS").as_deref() == Ok("1");
-    let mode = std::env::var("LARP_MACOS_HITCH_REPLAY");
-    let depth = depth_replay(mode.as_deref().ok());
-    if !depth && mode.as_deref() != Ok("1") {
-        hitches.clear();
-    }
-    if workers == 0 || (!depth && !six_targets && hitches.is_empty()) {
+    let depth = mode.depth();
+    if workers == 0 || (mode == HitchReplay::Off && !six_targets) {
         return None;
     }
     let missing: HashSet<_> = {
@@ -75,14 +75,19 @@ pub(super) fn start(workers: usize, mut hitches: HashSet<String>) -> Option<Read
                     || LOADING_TAIL.get().is_some_and(|t| t.elapsed() >= grace)
                     || crate::rt::MAC_DXR_STARTED.load(Ordering::Relaxed)
             };
+            let hitches = if mode == HitchReplay::Off {
+                HashSet::new()
+            } else {
+                loaded_hitches.unwrap_or_else(created::hitches)
+            };
             let hints = depth.then(created::recent_depth);
             let draws = recover(
                 missing,
                 workers.min(24) * 8,
                 &hitches,
                 six_targets,
-                hints.as_deref().map(|keys| match mode.as_deref() {
-                    Ok("history") => Depth::History(keys),
+                hints.as_deref().map(|keys| match mode {
+                    HitchReplay::History => Depth::History(keys),
                     _ => Depth::Recent(keys),
                 }),
                 stop,
@@ -118,9 +123,15 @@ fn depth_priority<T>(
     recent: VecDeque<T>,
     workers: usize,
     history: bool,
+    exact_prefix: usize,
 ) -> VecDeque<T> {
     let limit = 2 * workers;
-    let keep = (limit - workers.div_ceil(2).min(recent.len())).min(stalls.len());
+    // With 13 workers a fixed seven-slot neighbour reserve evicted a
+    // previously measured stall. Only displace unranked history for
+    // neighbours. The reader still admits at most two draws per worker
+    // before the optional history extension.
+    let reserve = workers.div_ceil(2).min(recent.len()).min(limit.saturating_sub(exact_prefix));
+    let keep = (limit - reserve).min(stalls.len());
     // An older depth pipeline in the hitch log fell outside this prefix
     // and blocked three translators for a 332 ms frame. Preserve the entire
     // existing selection, then use up to two more slots per worker for
@@ -218,6 +229,27 @@ fn depth_matches<T>(
     (stalls.into_iter().map(|(_, draw)| draw).collect(), recent)
 }
 
+// A 13-worker launch had 19 reserved stall slots. Several newer 100 ms
+// hints pushed a prior 635 ms wait just past that cutoff, leaving three
+// list workers blocked on the same pipeline. Rank recent repeat offenders
+// first, without adding slots to the recovery budget.
+// An old hitch alone still ranks behind the bounded recent history.
+fn depth_ranks<'a>(hints: &'a [String], hitches: &HashSet<String>) -> HashMap<&'a str, usize> {
+    let mut rank = HashMap::with_capacity(hints.len());
+    for (i, key) in hints.iter().enumerate() {
+        let priority = if hitches.contains(key) { i } else { hints.len() + i };
+        rank.entry(key.as_str()).or_insert(priority);
+    }
+    rank
+}
+
+// A single drive encountered four different slow six-target materials.
+// Let entries with both a recent wait and a saved hitch borrow slots from
+// unranked draws. Keep the old cap for older or less certain entries.
+fn material_slots(workers: usize, recent_hitches: usize) -> usize {
+    recent_hitches.min(workers.div_ceil(2)).max(2).min(workers)
+}
+
 fn recover(
     mut missing: HashSet<String>,
     limit: usize,
@@ -232,7 +264,7 @@ fn recover(
         Some(Depth::Recent(keys) | Depth::History(keys)) => keys,
         None => &[],
     };
-    let rank: HashMap<_, _> = hints.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let rank = depth_ranks(hints, hitches);
     let weight = |key: &str| rank.get(key).copied().or_else(|| hitches.contains(key).then_some(usize::MAX));
     if !six_targets && rank.is_empty() && hitches.is_empty() {
         return Recovered::default();
@@ -348,14 +380,19 @@ fn recover(
     }
     // Leave at least half of the recovery slots for live pairs or
     // optional six-target draws, even with extended hitch history.
-    // Reserve at most two existing stall slots, newest first. The
-    // overall reader budget stays unchanged.
-    for draw in multi_target.into_iter().take((limit / 8).min(2)).rev() {
+    // After sorting, only the prefix with both kinds of evidence has
+    // rank below hints.len(). Never increase the overall worker budget.
+    let confirmed = multi_target.iter().take_while(|(key, _, _)| {
+        rank.get(key.as_str()).is_some_and(|&r| r < hints.len())
+    }).count();
+    let mut exact_prefix = stalled.iter().take_while(|(key, _, _)| rank.contains_key(key.as_str())).count();
+    for draw in multi_target.into_iter().take(material_slots(limit / 8, confirmed)).rev() {
+        exact_prefix += 1;
         stalled.push_front(draw);
     }
     companions.extend(recent);
     let mut selected = if depth {
-        depth_priority(stalled, companions, limit / 8, history_mode)
+        depth_priority(stalled, companions, limit / 8, history_mode, exact_prefix)
     } else {
         prioritize(stalled, companions, limit / 8)
     };
@@ -412,16 +449,63 @@ mod tests {
     }
 
     #[test]
+    fn multiple_slow_materials_share_the_existing_depth_budget() {
+        assert_eq!(material_slots(13, 4), 4);
+        for workers in 0..=24 {
+            for confirmed in [0, 1, 2, 4, 128] {
+                let slots = material_slots(workers, confirmed);
+                assert!(slots <= workers && slots <= workers.div_ceil(2).max(2));
+                assert!(slots <= 2 || slots <= confirmed);
+                assert_eq!(slots.min(2), workers.min(2));
+            }
+        }
+    }
+
+    #[test]
+    fn severe_recent_wait_survives_a_smaller_worker_pool() {
+        let mut hints: Vec<_> = (0..24).map(|i| format!("{i:032x}")).collect();
+        hints.push(hints[3].clone());
+        let hitches = HashSet::from([hints[23].clone(), hints[3].clone(), "older".into()]);
+        let rank = depth_ranks(&hints, &hitches);
+        assert!(!rank.contains_key("older"));
+        let mut stalled: VecDeque<usize> = (0..24).collect();
+        stalled.make_contiguous().sort_by_key(|&i| rank[hints[i].as_str()]);
+        let selected = depth_priority(stalled, (24..40).collect(), 13, false, 24);
+        assert_eq!(selected.len(), 26);
+        assert!(selected.into_iter().eq([3, 23].into_iter()
+            .chain((0..23).filter(|&i| i != 3))
+            .chain(24..26)));
+    }
+
+    #[test]
+    fn measured_stalls_take_neighbour_slots_but_never_expand_the_budget() {
+        for workers in [0, 1, 8, 13, 16, 24] {
+            for exact in [0, 1, 12, 20, 24, 56] {
+                let select = |history| depth_priority(
+                    (0..60).collect(), (60..120).collect(), workers, history, exact,
+                );
+                let selected = select(false);
+                assert_eq!(selected.len(), 2 * workers);
+                let protected = exact.min(2 * workers);
+                assert!(selected.iter().take(protected).copied().eq(0..protected));
+                let expanded = select(true);
+                assert!(expanded.iter().take(selected.len()).eq(selected.iter()));
+                assert!(expanded.len() <= 4 * workers);
+            }
+        }
+    }
+
+    #[test]
     fn depth_priority_retains_neighbours_and_stays_bounded() {
         let stalled = (0..50).collect::<VecDeque<_>>();
         let neighbours = (50..100).collect::<VecDeque<_>>();
-        let chosen = depth_priority(stalled.clone(), neighbours.clone(), 16, false);
+        let chosen = depth_priority(stalled.clone(), neighbours.clone(), 16, false, 0);
         assert_eq!(chosen.len(), 32);
         assert_eq!(chosen[23], 23);
         assert_eq!(chosen[24], 50);
-        assert!(depth_priority(stalled.clone(), neighbours.clone(), 0, false).is_empty());
-        assert_eq!(depth_priority(stalled.clone(), neighbours, 1, false), [0, 50]);
-        assert_eq!(depth_priority(stalled, VecDeque::new(), 1, false), [0, 1]);
+        assert!(depth_priority(stalled.clone(), neighbours.clone(), 0, false, 0).is_empty());
+        assert_eq!(depth_priority(stalled.clone(), neighbours, 1, false, 0), [0, 50]);
+        assert_eq!(depth_priority(stalled, VecDeque::new(), 1, false, 0), [0, 1]);
         let pair = [("vertex", String::new()), ("pixel", String::new())];
         assert!(depth_pair(&pair, true));
         assert!(!depth_pair(&pair, false));
@@ -434,8 +518,8 @@ mod tests {
             for n in [0, 3, 23, 97] {
                 let stalls = (0..n).collect::<VecDeque<_>>();
                 let recent = (100..200).collect::<VecDeque<_>>();
-                let base = depth_priority(stalls.clone(), recent.clone(), workers, false);
-                let all = depth_priority(stalls, recent, workers, true);
+                let base = depth_priority(stalls.clone(), recent.clone(), workers, false, 0);
+                let all = depth_priority(stalls, recent, workers, true, 0);
                 assert!(all.iter().take(base.len()).eq(base.iter()));
                 assert!(all.iter().skip(base.len()).all(|&id| id < n));
                 assert!(all.len() <= 4 * workers);
@@ -475,6 +559,41 @@ mod tests {
         assert!(history.len() <= 60);
         assert!(history.iter().all(|k| drawn.contains(k)));
         assert_eq!(history.iter().collect::<HashSet<_>>().len(), history.len());
+    }
+
+    // Run alone with the cloned cache in VODKA_REPLAY_DIR. Exercise the
+    // actual asynchronous path without seeding a speculative job or manually
+    // supplying depth hints to recover().
+    #[test]
+    #[ignore = "requires a cloned Series X cache and recorded depth stalls"]
+    fn replay_series_x_default_reader() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VODKA_REPLAY_DIR").unwrap());
+        crate::pipeline::blobs::use_pipeline_cache(dir);
+        let expected = std::env::var("VODKA_REPLAY_EXPECT").unwrap();
+        let _ = shared(Pending::new(vec![crate::pipeline::shader("pixel", b"unrelated")], None));
+        let mode = HitchReplay::select(true, true, None);
+        let reader = start(13, None, mode).expect("prior draws missing from the live map");
+        let plan = Plan { cached: Some(reader), ..Plan::default() };
+        assert!(PLAN.set(Mutex::new(plan)).is_ok());
+        assert!(needs_tail(0));
+        let started = Instant::now();
+        let recovered = loop {
+            let mut plan = PLAN.get().unwrap().lock().unwrap();
+            if let Some(result) = plan.poll_history(Duration::ZERO) {
+                break result;
+            }
+            drop(plan);
+            assert!(started.elapsed() < Duration::from_secs(4));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(!needs_tail(0));
+        let keys: HashSet<_> = recovered.priority.iter().map(Pending::key).collect();
+        assert!(recovered.spare.is_empty() && keys.len() <= 26);
+        assert_eq!(keys.len(), recovered.priority.len());
+        assert!(keys.iter().all(|k| prior_draws().contains(*k)));
+        for key in expected.split(',') {
+            assert!(keys.contains(key), "missing {key}");
+        }
     }
 
     #[test]
@@ -643,7 +762,7 @@ mod tests {
         missing.remove(&key);
         assert!(!read(missing, &hitches, hints));
         hitches.remove(&key);
-        // A recent hint alone does not prove the six-target wait reached 250 ms.
+        // A recent hint alone does not prove a qualifying six-target wait.
         assert!(!read(history, &hitches, hints));
     }
 

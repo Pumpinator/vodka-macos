@@ -29,7 +29,7 @@ EXPERIMENTS = (*SAMPLING_FLAGS, "LARP_CARD_TIMES", "LARP_MACOS_NATIVE_F16", "LAR
                "LARP_MACOS_FAST_RCP", "LARP_CLZERO_STATS",
                "LARP_IDLE_THREADS", "LARP_HEAP_SCATTER", "LARP_MACOS_RT_SPECIALIZE", "LARP_NO_LIVE_QUADS",
                "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_BARRIER_LOOKAHEAD",
-               "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
+               "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_CARRIERS", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                "LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS", "VODKA_BATCH_READBACKS",
                "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
@@ -130,7 +130,7 @@ def interpolation_counts(lines, start, end):
 
 
 def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
-            resolution="1920x1080", frame_generation="off", series_s=False):
+            resolution="1920x1080", frame_generation="off", series_s=False, draw_distance=None):
     lines = [rates.plain_line(line) for line in lines]
     # Metal may recover at load and keep presenting. Report the fault even
     # if the route controller later stops before there is a score to reject.
@@ -232,6 +232,13 @@ def inspect(lines, route, seconds, reference, playback=None, *, frame_rows=None,
         reject(f"Missing {console} {render} to {resolution}, hardware RT or frame generation evidence")
     if series_s:
         applied = [line for line in lines if "the title's first settings apply" in line]
+        # Use the title's applied setting even when it came from a saved F10 choice.
+        scales = [int(m[1]) for line in applied if (m := re.search(r"\bdraw_scale (\d+)%", line))]
+        if scales:
+            result["preset"]["draw_distance_pct"] = scales[0]
+        if ((scales and any(value != scales[0] for value in scales))
+                or (draw_distance is not None and scales != [draw_distance])):
+            reject("Series S draw distance did not match the requested preset")
         swaps = [line for line in lines if "swap chain: presenting to a window" in line]
         if (route != RUSH_HOUR or resolution != "1920x1080" or frame_generation != "off"
                 or not applied or not all(re.search(r"\bframe_rate 0\b", line) for line in applied)
@@ -378,7 +385,10 @@ class Session:
         if fingerprint(self.data) != self.seed_hash:
             raise ValueError("Benchmark save copy failed verification")
 
-    def configure(self, env, *, visuals=False, guided=False, motion=False, series_s=False):
+    def configure(self, env, *, visuals=False, guided=False, motion=False, series_s=False,
+                  memory=None, draw_distance=None):
+        self.memory = memory
+        self.draw_distance = draw_distance
         self.series_s = series_s
         self.resolution = env.get("LARP_RESOLUTION", "1920x1080")
         self.frame_generation = env.get("LARP_FRAME_GENERATION", "off")
@@ -443,7 +453,10 @@ class Session:
         playback = self.pad.read_text() if self.reference else None
         frames = []
         result, events = inspect(lines, self.route, self.seconds, self.reference, playback, frame_rows=frames,
-                                 resolution=self.resolution, frame_generation=self.frame_generation, series_s=self.series_s)
+                                 resolution=self.resolution, frame_generation=self.frame_generation,
+                                 series_s=self.series_s, draw_distance=self.draw_distance)
+        if self.memory is not None:
+            result["preset"]["memory"] = self.memory
         if self.cooldown_warning:
             result["reasons"].append(self.cooldown_warning)
         if self.experiments.get("VODKA_BENCHMARK_GUIDED"):
