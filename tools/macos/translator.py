@@ -195,7 +195,7 @@ def main(argv=None):
     parser.add_argument("translator", choices=("rosetta", CROSS))
     parser.add_argument("--wine", help="Wine root, bin/wine, MetalSharp Wine or CrossOver application")
     parser.add_argument("--gptk", help="GPTK 4 beta 4 redist/lib or containing directory")
-    parser.add_argument("--output", choices=tuple(setup.OUTPUT_SIZES), default="720p",
+    parser.add_argument("--output", choices=(*setup.OUTPUT_SIZES, "qhd"), default="720p",
                         help="Series S output size, keeping the internal resolution at 1280x720")
     parser.add_argument("--series-s", action="store_true",
                         help="Rush Hour at 720p to 1080p with hardware RT, uncapped and no frame generation")
@@ -215,6 +215,10 @@ def main(argv=None):
     parser.add_argument("--fsr4-src", help="trusted FSR 4 source directory for --play")
     parser.add_argument("--arm64ec", action="store_true",
                         help="use the native host and DLL for play, or compare the DLL on the shared x64 host with --run")
+    parser.add_argument("--low-memory", action="store_true",
+                        help="Series S play with an 8192 MiB card budget and frame generation off")
+    parser.add_argument("--no-framegen", action="store_true",
+                        help="disable frame generation for Series S play")
     parser.add_argument("--fps", choices=("20", "30", "40", "60"),
                         help="game frame-rate cap for --play (default 30)")
     parser.add_argument("--borderless", action="store_true",
@@ -235,6 +239,11 @@ def main(argv=None):
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--name", help="Local benchmark name")
     args = parser.parse_args(argv)
+    if args.low_memory or args.no_framegen or args.output == "qhd":
+        if not args.play or args.benchmark or args.series_x:
+            parser.error("--low-memory, --no-framegen and QHD require normal Series S play")
+        if args.low_memory and args.output != "1080p":
+            parser.error("--low-memory requires 1080p output")
     if (args.fps or args.borderless) and (not args.play or args.benchmark):
         parser.error("--fps and --borderless are only available for normal play")
     if args.series_s and (not args.benchmark or not args.rush_hour or args.series_x or args.vsync
@@ -346,7 +355,10 @@ def main(argv=None):
     # Use the same scheduling request on both sides of a comparison. Never
     # inherit WINE_THREAD_QOS or change Wine's regular launcher environment.
     overrides = {"WINE_THREAD_QOS": "1"} if args.thread_qos else {}
-    if args.output != "720p":
+    if args.output == "qhd":
+        # Produce the 16:9 picture at panel height before Wine scales the window.
+        overrides.update(LARP_RESOLUTION="2560x1440", LARP_UPSCALER_SCALE="0.5")
+    elif args.output != "720p":
         overrides.update(LARP_RESOLUTION=setup.OUTPUT_SIZES[args.output],
                          LARP_UPSCALER_SCALE=setup.SERIES_S_SCALES[args.output])
     if args.series_x:
@@ -363,6 +375,12 @@ def main(argv=None):
     if args.series_s:
         overrides.update(LARP_UPSCALER="dlss", LARP_FRAME_GENERATION="off",
                          LARP_FRAME_RATE="0", LARP_RT="hardware")
+    # Only lower the layer's budget. DXGI can still impose a smaller one.
+    budget = ["--card-budget", "8192"] if args.low_memory else []
+    if args.low_memory or args.no_framegen:
+        overrides["LARP_FRAME_GENERATION"] = "off"
+    if args.low_memory:
+        print("Series S • 8192 MiB card budget • frame generation off • total memory may be higher", flush=True)
     if args.vsync and not args.no_vsync:
         overrides.update(LARP_VSYNC="1", LARP_NO_TEARING="1")
     if args.fps:
@@ -445,6 +463,11 @@ def main(argv=None):
                 "LARP_MACOS_AUDIO_STEADY", "LARP_MACOS_FG_COLOR_GUARD", "LARP_METALFX_FG_GUARD",
             ):
                 env[key] = value
+        if not args.benchmark:
+            # Decoder diagnostics for #3. Keep timing comparisons isolated.
+            for key in ("LARP_XMA_SIMD", "LARP_DSP_SIMD", "LARP_AUDIO_ASYNC"):
+                if os.environ.get(key) in ("0", "1"):
+                    env[key] = os.environ[key]
         if not args.benchmark and env.get("LARP_MACOS_NATIVE_F16") == "color":
             del env["LARP_MACOS_NATIVE_F16"]
         if args.benchmark:
@@ -516,7 +539,7 @@ def main(argv=None):
     with log.open("xb") as stream, host_pressure.monitor(log, monitor, benchmark=args.benchmark), \
             benchmark_clocks.monitor(log, args.benchmark):
         subprocess.run(["sh", "tools/macos/vodka.sh", "run", "--console", "series-x" if args.series_x else "series-s", str(game),
-                        "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
+                        *budget, "--execute", "--", "-skipToIIS"], env=env, cwd=ROOT, stdout=stream,
                        stderr=subprocess.STDOUT, check=True)
     if session:
         session.finish(log, manifest["binary"])

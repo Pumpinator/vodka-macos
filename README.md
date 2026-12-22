@@ -60,6 +60,9 @@ Run these from the VODKA folder. Close the game before changing setup.
 | Drag a path into Terminal if the picker fails | `./start-macos.sh --setup-crossarch --manual` |
 | Test Wine, CrossArch and the GPU after setup | `./start-macos.sh --play --probe` |
 | Try [Series X at native 1080p](docs/macos.md#series-x-at-native-1080p) with hardware RT, a 30 FPS cap and frame generation off | `./start-macos.sh --play --series-x` |
+| Try Series S on a 16 GB Mac with a smaller GPU budget and frame generation off | `./start-macos.sh --play --low-memory` |
+| Request 2560×1440 output from 1280×720 on Series S | `./start-macos.sh --play --qhd` |
+| Use a 40 FPS cap and borderless fullscreen | `./start-macos.sh --play --fps 40 --borderless` |
 | Start sooner with selective shader loading | `./start-macos.sh --play --selective` |
 | Use the x64 host without the native DLL once | `./start-macos.sh --play --no-arm64ec` |
 
@@ -393,6 +396,18 @@ The value `crossarch` still forces the CrossArch preset. Remove
 | Play at 1080p in borderless fullscreen | `./start-macos.sh --play --borderless` |
 | Play at 1080p with a 40 FPS cap (20, 30, 40 or 60) | `./start-macos.sh --play --fps 40` |
 | Play at 4K with VSync and selective prewarming | `./start-macos.sh --play --4k` |
+
+On a 16 GB Mac, try `./start-macos.sh --play --low-memory`. This experimental
+Series S preset keeps the 720p input, 1080p output and hardware ray tracing.
+It turns off frame generation and asks the renderer to use the smaller
+of 8192 MiB or the system GPU budget. The game can still use more unified
+memory for CPU data and caches. Check memory pressure in Activity Monitor.
+To isolate frame generation alone, use `--play --no-framegen`.
+
+For a 1440-line monitor, `--play --qhd` requests a 2560×1440 picture with
+a 16:9 aspect ratio. The game still renders at 1280×720. A larger window
+can still stretch the finished picture. Series X uses a separate native
+2304×1440 mode via `--play --series-x --1440p`.
 
 The default 1080p preset waits for shader preparation before starting the game.
 Startup then preloads the pipeline list with `LARP_LAZY_PIPELINES=0`.

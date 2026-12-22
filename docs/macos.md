@@ -72,6 +72,24 @@ loading limits the startup list without deleting the cache or draw history.
   pages resident longer and can increase memory pressure. Omit the variable
   to return to normal page disposal.
 
+#### Reporting a freeze or crackling audio
+
+CrossArch prints the path of the current `play-*.log` at launch. For a
+freeze, the last minute of that log is useful even if no crash file exists.
+Include the first Metal error, `relay still waiting for GPU fence`, any
+`relay pending submission` and `relay pending list` entries and the final
+`card wait` message. The list names identify submitted work. The GPU
+may have stopped earlier. Please redact personal paths and identifiers
+and keep saves, game files and recordings private.
+
+If the sound is distorted on the correct output device, compare the same
+scene with `LARP_AUDIO_TIMING=1 ./start-macos.sh --play` and then add
+`LARP_AUDIO_ASYNC=0` to test synchronous decoding. On the x64 host
+(`--no-arm64ec`), try `LARP_XMA_SIMD=0 LARP_DSP_SIMD=0` separately to
+disable the x86 SIMD kernels. Those kernels are already absent on ARM64EC.
+Report whether music, dialogue and effects are all affected. Timing counters
+can identify late blocks but cannot prove that the decoded samples are correct.
+
 #### Photo Mode and graphics options
 
 Photo Mode saves PNGs in `Pictures/VODKA`. Set `LARP_PHOTO_DIR` to an

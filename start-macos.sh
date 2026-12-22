@@ -31,6 +31,9 @@ and LLVM-MinGW. Keep Terminal open through shader preparation.
 
 CrossArch play options
   --play [--series-x] [--4k | --selective | --no-vsync] [--no-arm64ec]
+  --play --low-memory                      Series S, 8 GiB card budget, no frame generation
+  --play --no-framegen                     Turn off Series S frame generation
+  --play --qhd                             Series S, 720p to 2560x1440 (16:9)
   --play --series-x [--1440p] [--framegen]
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
   --play [--fps 20|30|40|60] [--borderless]   Override the cap or start in borderless fullscreen
@@ -123,6 +126,8 @@ if [ "${1:-}" = --play ]; then
     mode=--play
     fps=
     borderless=
+    low_memory=
+    no_framegen=
     option=
     native=
     series=
@@ -130,6 +135,8 @@ if [ "${1:-}" = --play ]; then
     framegen=
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --low-memory) low_memory=--low-memory; shift; continue ;;
+            --no-framegen) no_framegen=--no-framegen; shift; continue ;;
             --series-x) series=--series-x; shift; continue ;;
             --1440p) wide=--1440p; shift; continue ;;
             --framegen) framegen=--framegen; shift; continue ;;
@@ -163,10 +170,11 @@ if [ "${1:-}" = --play ]; then
                 shift
                 continue ;;
         esac
-        if [ -n "$option" ]; then echo "Choose one of --4k, --selective, --no-vsync, --check or --probe." >&2; exit 2; fi
+        if [ -n "$option" ]; then echo "Choose one of --4k, --qhd, --selective, --no-vsync, --check or --probe." >&2; exit 2; fi
         option=$1
         case "$option" in
             --4k) output=4k ;;
+            --qhd) output=qhd ;;
             --selective) : ;;
             --no-vsync) sync= ;;
             --check|--probe) mode="$option" ;;
@@ -174,6 +182,14 @@ if [ "${1:-}" = --play ]; then
         esac
         shift
     done
+    if [ -n "$low_memory$no_framegen" ] && { [ "$mode" != --play ] || [ -n "$series" ]; }; then
+        echo "--low-memory and --no-framegen require Series S play." >&2
+        exit 2
+    fi
+    if [ -n "$low_memory" ] && [ "$output" != 1080p ]; then
+        echo "Use --low-memory at the default 1080p output." >&2
+        exit 2
+    fi
     if [ -n "$fps$borderless" ] && [ "$mode" != --play ]; then
         echo "Omit --fps and --borderless for a check or probe." >&2
         exit 2
@@ -184,7 +200,7 @@ if [ "${1:-}" = --play ]; then
     fi
     if [ -n "$series" ]; then
         if [ "$mode" != --play ] || [ "$output" != 1080p ]; then
-            echo "Use --series-x with --play. Omit --4k, --check and --probe." >&2
+            echo "Use --series-x with --play. Omit --4k, --qhd, --check and --probe." >&2
             exit 2
         fi
         case "${VODKA_FSR4:-off}" in
@@ -212,6 +228,8 @@ if [ "${1:-}" = --play ]; then
         else
             echo "Series S • CrossArch${native:+ + ARM64EC} • Metal 4 • 720p to $output"
         fi
+        if [ -n "$low_memory" ]; then set -- "$@" --low-memory; fi
+        if [ -n "$no_framegen" ]; then set -- "$@" --no-framegen; fi
         if [ -n "$fps" ]; then set -- "$@" --fps "$fps"; fi
         if [ -n "$borderless" ]; then set -- "$@" --borderless; fi
         history="${LARP_MACOS_HOME:-$HOME/.cache/vodka-macos}/cache/d3dmetal-4.0b3/pipelines"

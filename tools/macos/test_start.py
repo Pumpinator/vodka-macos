@@ -111,6 +111,17 @@ class Start(unittest.TestCase):
         self.assertEqual(self.invoke("--benchmark", FAKE_PROCESS="/a/vodka.exe").returncode, 1)
         self.assertEqual(self.invoke("--benchmark", FAKE_VERSION="26.5").returncode, 1)
 
+    def test_series_s_memory_and_output_controls(self):
+        opts = self.options("--play", "--low-memory", "--selective")
+        self.assertIn("--low-memory", opts)
+        self.assertNotIn("--prewarm", opts)
+        opts = self.options("--play", "--qhd", "--no-framegen")
+        self.assertIn("--no-framegen", opts)
+        self.assertEqual(opts[opts.index("--output") + 1], "qhd")
+        for flags in (["--series-x", "--low-memory"], ["--4k", "--low-memory"],
+                      ["--qhd", "--low-memory"], ["--no-framegen", "--probe"]):
+            self.assertEqual(self.invoke("--play", *flags).returncode, 2)
+
     def test_play_display_overrides(self):
         for series in ([], ["--series-x"]):
             opts = self.options("--play", "--borderless", *series, "--fps", "40")

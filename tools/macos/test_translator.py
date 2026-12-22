@@ -417,6 +417,26 @@ class Comparison(unittest.TestCase):
             self.assertEqual(game_env["LARP_VSYNC"], "1")
             self.assertNotIn("LARP_MACOS_WARM_REQUEST", game_env)
             self.assertNotIn("LARP_MACOS_OVERLAP_PREWARM", game_env)
+            for flags, budget, size, scale in [
+                (["--low-memory"], ["--card-budget", "8192"], "1920x1080", "0.66666667"),
+                (["--no-framegen", "--output", "qhd"], [], "2560x1440", "0.5"),
+            ]:
+                run.reset_mock()
+                audio = dict(LARP_XMA_SIMD="0", LARP_DSP_SIMD="0", LARP_AUDIO_ASYNC="0")
+                with patch.dict(os.environ, audio):
+                    t.main([*args, *flags])
+                warm, launch = run.call_args_list
+                self.assertEqual(launch.args[0][2:], ["run", "--console", "series-s", str(game),
+                                                      *budget, "--execute", "--", "-skipToIIS"])
+                for step in (warm, launch):
+                    config = step.kwargs["env"]
+                    self.assertEqual(config["LARP_FRAME_GENERATION"], "off")
+                    self.assertEqual(config["LARP_RESOLUTION"], size)
+                    self.assertEqual(config["LARP_UPSCALER_SCALE"], scale)
+                    self.assertEqual(config["LARP_RT"], "hardware")
+                    self.assertEqual({k: config[k] for k in audio}, audio)
+                for key in audio:
+                    self.assertNotIn(key, probed)
             run.reset_mock()
             run.side_effect = subprocess.CalledProcessError(1, "prewarm")
             with self.assertRaises(subprocess.CalledProcessError):
@@ -438,6 +458,15 @@ class Comparison(unittest.TestCase):
             for extra in [[], ["--benchmark", "--seconds", "10"], ["--benchmark", "--record", "run"]]:
                 with self.assertRaises(SystemExit):
                     t.main([*args, *extra])
+            probe.assert_not_called()
+
+    def test_series_s_controls_stay_out_of_benchmarks_and_series_x(self):
+        with patch("sys.stderr"), patch.object(t, "probe") as probe:
+            for flags in (["--low-memory"], ["--no-framegen"], ["--output", "qhd"]):
+                for mode in (["--play", "--series-x"], ["--play", "--benchmark", "--rush-hour",
+                                                          "--series-s", "--thread-qos", "--arm64ec"]):
+                    with self.assertRaises(SystemExit):
+                        t.main(["crossarch", "--output", "1080p", *mode, *flags])
             probe.assert_not_called()
 
     def test_display_options_cannot_override_a_benchmark_or_comparison(self):
