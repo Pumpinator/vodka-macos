@@ -162,6 +162,7 @@ class Comparison(unittest.TestCase):
                 LARP_MACOS_COMPOSITE="compact", LARP_MACOS_HDR_COMPOSITE="1", LARP_HDR="1",
                 LARP_MACOS_DIRECT_RECORDS="1", LARP_MACOS_NATIVE_F16="1", LARP_MACOS_PAGE_READS="1",
                 LARP_MACOS_HITCH_REPLAY="depth", LARP_MACOS_TRACE_REPLAY="1", LARP_MACOS_SHARE_STATES="1",
+                LARP_MACOS_CACHED_DRAWS="1",
                 LARP_THIN_PRIORITY="normal-unthrottled", LARP_THIN_TRACE_MS="1", LARP_THIN_COMMAND_MS="5",
                 LARP_MACOS_AUDIO_STEADY="1", LARP_MACOS_FG_COLOR_GUARD="1", LARP_METALFX_FG_GUARD="0",
                 LARP_ANISOTROPY="16", LARP_PHOTO_DIR="/Volumes/Example/My Photos", LARP_RAIN_FIX="1",
@@ -238,6 +239,7 @@ class Comparison(unittest.TestCase):
             self.assertNotIn("LARP_MACOS_DRAW_HISTORY", env)
             with patch.object(t.setup, "fsr4_settings", side_effect=AssertionError("saved scaler override")), \
                  patch.dict(os.environ, {"LARP_MACOS_FIRST_USE":"1", "LARP_MACOS_SHARED_PSO":"1",
+                                         "LARP_MACOS_CACHED_DRAWS":"1",
                                          "LARP_MACOS_NATIVE_PREWARM":"1", "VODKA_FSR4":"off"}):
                 t.main(["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--prewarm"])
                 self.assertIn("series-x", run.call_args.args[0])
@@ -250,7 +252,7 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(x["LARP_FRAME_RATE"], "30")
                     self.assertTrue(x["WINEPREFIX"].endswith("crossarch-x1080/prefix"))
                     self.assertEqual(x["LARP_DATA_DIR"], env["LARP_DATA_DIR"])
-                    for key in ("LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_NATIVE_PREWARM"):
+                    for key in ("LARP_MACOS_FIRST_USE", "LARP_MACOS_SHARED_PSO", "LARP_MACOS_CACHED_DRAWS", "LARP_MACOS_NATIVE_PREWARM"):
                         self.assertEqual(x[key], "1")
                 series = ["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--1440p"]
                 with patch.dict(os.environ, LARP_THIN_THREADS="6", LARP_DSTORAGE_WORKERS="8", LARP_INFLATE="libdeflate",
