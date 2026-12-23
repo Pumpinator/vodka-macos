@@ -362,6 +362,11 @@ class Comparison(unittest.TestCase):
                         self.assertEqual({k: run.call_args.kwargs["env"][k] for k in settings}, settings)
                         self.assertNotIn("D3DM_BOUNDS_CHECK", run.call_args.kwargs["env"])
                         self.assertNotIn("D3DM_POSITION_INVARIANCE", run.call_args.kwargs["env"])
+                    for chosen, metal4 in (({}, "0"), (dict(D3DM_MTL4="1"), "1"), (dict(D3DM_MTL4="typo"), "0"),
+                                           (dict(LARP_MACOS_FSR4_INLINE="1"), "1"), (dict(LARP_MACOS_FSR4_INLINE="1", D3DM_MTL4="0"), "0")):
+                        with self.subTest(chosen=chosen), patch.dict(os.environ, chosen):
+                            t.main(bench)
+                            self.assertEqual(run.call_args.kwargs["env"]["D3DM_MTL4"], metal4)
                     with patch.dict(os.environ, LARP_HEAP_DIRECT="parallel"):
                         with self.assertRaisesRegex(ValueError, "Rebuild for LARP_HEAP_DIRECT=parallel"):
                             t.main(bench)

@@ -578,7 +578,7 @@ Each pair takes one snapshot of the saved game and uses separate prefixes and
 caches under `~/.cache/vodka-macos/translator-comparison/city1/`. Use a new
 name for each repeat. For a 1080p comparison, add `--output 1080p` to both runs.
 By default both sessions request windowed Series S, native 720p,
-F9, Metal 4, hardware RT, MetalFX 2x and muted audio. Confirm Player A if needed.
+F9, Metal 3, hardware RT, MetalFX 2x and muted audio. Confirm Player A if needed.
 Use the same route and camera movement and compare the same length of gameplay
 in each `game.log`. Check for successful MetalFX interpolation in both logs.
 Present rates count successful calls and can differ from the display refresh rate.

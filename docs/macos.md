@@ -607,6 +607,13 @@ The launcher defaults to Metal 3 with hardware DXR. On this M5 Pro,
 Metal 4 repeatedly stopped presenting after GPU faults in gameplay.
 Use `D3DM_MTL4=1` for controlled tests. Both paths have stalled in gameplay.
 
+The CrossArch launcher used Metal 4 until December 23, 2026 and now also
+defaults to Metal 3. In Rush Hour on the M5 Pro (Series S, 720p to 1080p,
+hardware RT, no frame generation, two scored runs each) Metal 3 averaged
+30.2 FPS against 29.4, with a 95th percentile of 41 ms against 47 and 36
+frames over 50 ms against 143. Set `D3DM_MTL4=1` to go back.
+`LARP_MACOS_FSR4_INLINE=1` still selects Metal 4, which it requires.
+
 Use an absolute path to your own executable. Keep the original files in
 their own directory outside the checkout. For quicker incremental builds,
 set `VODKA_PROFILE=macdev` before running the wrapper.

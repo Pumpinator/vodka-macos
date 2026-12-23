@@ -28,7 +28,7 @@ KERNELS = ROOT / "target/macos/arm64ec/vodka_arm64ec.dll"
 EC_HOST = KERNELS.with_name("vodka.exe")
 EC_MARKER = b"ARM64EC host executable, x64 guest hooks"
 DLL = "libcrossarchitecture.dll"
-SETTINGS = dict(D3DM_MTL4="1", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
+SETTINGS = dict(D3DM_MTL4="0", D3DM_ENABLE_METALFX="1", D3DM_SUPPORT_DXR="1",
                 LARP_RT="hardware", LARP_RT_MISS="faulting", LARP_FRAME_RATE="30",
                 LARP_PERF_OVERLAY="1", LARP_DISPLAY_MODE="windowed",
                 LARP_RESOLUTION="1280x720", LARP_UPSCALER_SCALE="1.0",
@@ -532,6 +532,12 @@ def main(argv=None):
     env["VODKA_FXC"] = str(fxc)
     if args.play:
         env.update(fsr4_env)
+        # Metal 3 has the steadier frame times. FSR 4 encoded inline needs Metal 4.
+        metal4 = os.environ.get("D3DM_MTL4")
+        if metal4 in ("0", "1"):
+            env["D3DM_MTL4"] = metal4
+        elif os.environ.get("LARP_MACOS_FSR4_INLINE") == "1":
+            env["D3DM_MTL4"] = "1"
         # Forward play controls to both prewarm and the title. Keep probes
         # and paired comparisons isolated from these overrides.
         for key, value in os.environ.items():
