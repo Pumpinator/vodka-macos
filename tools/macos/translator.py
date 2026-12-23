@@ -293,8 +293,9 @@ def main(argv=None):
         parser.error("Use --series-s with ARM64EC --play or --benchmark --rush-hour. Omit --low-memory and Series X options.")
     if args.series_s and args.benchmark and (not args.rush_hour or args.vsync or args.output != "1080p"):
         parser.error("Use --benchmark --rush-hour --series-s without VSync, cap or resolution overrides")
-    if args.series_s and ((args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src):
-        parser.error("The uncapped Series S preset requires MetalFX. Use --fsr4 off.")
+    if args.series_s and args.benchmark and not args.fsr4 and (
+            os.getenv("VODKA_FSR4", "off") not in ("", "off") or args.fsr4_src):
+        parser.error("Name the FSR 4 mode with --fsr4 for a Series S benchmark")
     if args.no_vsync and not (args.benchmark and args.rush_hour and args.framegen):
         parser.error("Benchmark --no-vsync requires --rush-hour and --framegen")
     if args.benchmark:
@@ -328,10 +329,11 @@ def main(argv=None):
         variant += "-x1080"
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
-    # Story play honors the F10 choice even at 1:1. Measurements keep their
-    # fixed backend regardless of what the player last selected.
+    # Story play honors the F10 choice even at 1:1. Measurements ignore what the
+    # player last selected and use MetalFX unless --fsr4 names a mode.
     fsr4_env = {}
-    if interactive and not args.series_s and (args.fsr4 or os.getenv("VODKA_FSR4")) != "off":
+    if (interactive and (args.fsr4 or os.getenv("VODKA_FSR4")) != "off"
+            or args.series_s and args.benchmark and args.fsr4 not in (None, "off")):
         fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src)
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")

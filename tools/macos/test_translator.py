@@ -390,6 +390,24 @@ class Comparison(unittest.TestCase):
                         self.assertEqual(preset[key], expected)
                     self.assertNotIn("--card-budget", run.call_args.args[0])
                     self.assertNotIn("LARP_DRAW_SCALE", preset)
+                    # Series S accepts FSR 4. A benchmark needs it named, story play also honors the F10 choice.
+                    series_s_play = [arg for arg in series_s if arg not in ("--benchmark", "--rush-hour")]
+                    with patch.dict(os.environ, VODKA_FSR4=""), patch.object(t.setup, "fsr4_settings",
+                            return_value={"VODKA_FSR4": "full-rg"}) as scaler:
+                        t.main(series_s)
+                        scaler.assert_not_called()
+                        self.assertNotIn("VODKA_FSR4", run.call_args.kwargs["env"])
+                        t.main([*series_s, "--fsr4", "full-rg"])
+                        scaler.assert_called_once_with("full-rg", None)
+                        self.assertEqual(run.call_args.kwargs["env"]["VODKA_FSR4"], "full-rg")
+                        self.assertEqual(run.call_args.kwargs["env"]["LARP_UPSCALER_SCALE"], "0.66666667")
+                        t.main(series_s_play)
+                        scaler.assert_called_with(None, None)
+                        self.assertEqual(run.call_args.kwargs["env"]["VODKA_FSR4"], "full-rg")
+                        t.main([*series_s_play, "--fsr4", "off"])
+                        self.assertNotIn("VODKA_FSR4", run.call_args.kwargs["env"])
+                    with patch.dict(os.environ, VODKA_FSR4="full-rg"), self.assertRaises(SystemExit):
+                        t.main(series_s)
                     for ram, card, stream, mips in [("16", "8192", "2048", "96"), ("24", "12288", "3072", "192")]:
                         for launch_mode in [series_s, [a for a in series_s if a not in ("--benchmark", "--rush-hour")]]:
                             t.main([*launch_mode, "--ram-profile", ram, "--draw-distance", "70"])

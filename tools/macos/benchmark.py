@@ -405,7 +405,7 @@ class Session:
                     "LARP_HEAP_COALESCE", "LARP_HEAP_GAP", "LARP_RT_FAST_TRACE",
                     "LARP_MACOS_FAST_WAIT", "VODKA_PROFILE",
                     "LARP_MACOS_PACING", "LARP_MACOS_INLINE_FG", "LARP_MACOS_COMPOSITE", "LARP_VSYNC",
-                    "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY"):
+                    "LARP_MACOS_HITCH_REPLAY", "LARP_MACOS_TRACE_REPLAY", "VODKA_FSR4"):
             if key in env:
                 self.experiments[key] = env[key]
         self.cooldown_warning = None

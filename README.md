@@ -119,6 +119,8 @@ For an **uncapped Series S** run, use
 1280×720, upscales to 1920×1080 with MetalFX and keeps hardware RT on.
 VSync and frame generation are off. The console line in the log shows
 the selected profile even when the shared executable has a Series X build label.
+Add `--fsr4 full-rg --fsr4-src /path/to/fsr4-native-macos` to measure
+[FSR 4](docs/macos.md#experimental-fsr-4) instead of MetalFX.
 
 Add `--name default` to reuse the frozen save from an existing recording.
 The recording itself stays unchanged.
@@ -131,7 +133,8 @@ Rush Hour copy, use
 `./start-macos.sh --benchmark --rush-hour --series-s --ram-profile auto`.
 Both use CrossArch and ARM64EC, MetalFX at 1280×720 → 1920×1080 and
 hardware ray tracing, with the FPS limit, VSync and frame generation off.
-Ordinary `--play` keeps its existing settings.
+Ordinary `--play` keeps its existing settings. Series S play also accepts
+`--fsr4` and follows an installed FSR 4 chosen in **F10 → Graphics**.
 
 Replace `auto` with a profile below to try it on any supported Apple silicon
 Mac. Omit `--ram-profile` to use `full`. Automatic selection uses installed
