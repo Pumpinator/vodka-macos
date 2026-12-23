@@ -132,6 +132,13 @@ const FAILURES_TO_GIVE_UP: u32 = 8;
 /// them (`frame-interpolation.md`).
 const FSR_MOST: u32 = 1;
 
+// MVFG uses the same inputs and pacer as MetalFX. Choose it before the
+// first history pair, without waiting for eight failed MetalFX evaluations.
+fn direct_mvfg() -> bool {
+    static DIRECT: OnceLock<bool> = OnceLock::new();
+    on_macos() && *DIRECT.get_or_init(|| std::env::var("LARP_MACOS_MVFG").as_deref() == Ok("1"))
+}
+
 /// What generates the frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generator {
@@ -151,6 +158,7 @@ impl Generator {
 
     pub fn name(self) -> &'static str {
         match self {
+            Generator::Dlss if direct_mvfg() => "MVFG",
             Generator::Dlss if on_macos() => "MetalFX",
             Generator::Dlss => "DLSS",
             Generator::Fsr => "FSR",
@@ -1638,7 +1646,7 @@ impl Presenting {
             earlier: None,
             anew: true,
             failures: 0,
-            motion_fallback: false,
+            motion_fallback: direct_mvfg(),
             motion_history: None,
             guard_alternate: None,
             kept_failures: 0,
@@ -2287,7 +2295,9 @@ fn switch(
             *presenting = Some(made);
         }
     }
-    if generator == Generator::Dlss && on_macos() && std::env::var("LARP_MVFG_FALLBACK").as_deref() != Ok("0") {
+    if generator == Generator::Dlss && on_macos()
+        && (direct_mvfg() || std::env::var("LARP_MVFG_FALLBACK").as_deref() != Ok("0"))
+    {
         crate::mvfg::prewarm(&host.device);
     }
     invalidate_inputs(true);

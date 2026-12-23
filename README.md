@@ -346,8 +346,10 @@ full preparation for one session and `--quick-start` returns to selective loadin
   uses motion-vector interpolation via D3DMetal. For blurry phone text try
   **Depth of field → Off** and restart. This affects the entire scene.
 - **Upscaler** defaults to MetalFX. After [installing the optional FSR 4 hook](docs/macos.md#experimental-fsr-4),
-  select **F10 → Graphics → Upscaler** and restart VODKA. Frame generation
-  stays on MetalFX. Use `./start-macos.sh --play --fsr4 off` for a one-time override.
+  select **F10 → Graphics → Upscaler** and restart VODKA. Series X story play
+  honors this setting at native resolution. Add `--fsr4 off` for a one-time override.
+  For native 1080p and motion-vector frame generation, run
+  `./start-macos.sh --play --series-x --mvfg`. Use `--framegen` instead for MetalFX 2×.
 - **Per-launch controls**. `--fps` caps game frames before interpolation.
   CrossArch uses `--play --render-scale`. The Rosetta option `--render-mode` accepts `quality`, `ultra-quality` and `native`. At 1080p
   output, native requests a 1920×1080 input. `--output 720p` sets both

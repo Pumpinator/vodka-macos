@@ -485,8 +485,8 @@ pub(super) fn words(key: &str) -> Words {
             "hdr" => Some(("HDR", "Enable HDR for your display in macOS System Settings before launch.")),
             "upscaler" => Some(("Upscaler", "The upscaler loads at launch. Upscaling mode controls render scale.")),
             "upscaler_sharpener" => Some(("Sharpening filter", "Choose the filter applied after upscaling.")),
-            "frame_generator" => Some(("Frame generation type", "MetalFX adds the intermediate frame even with FSR 4 upscaling.")),
-            "frame_generation" => Some(("Frame generation", "MetalFX 2x adds one intermediate frame per rendered frame. It can add input delay.")),
+            "frame_generator" => Some(("Frame generation type", "The frame generator is selected at launch, independently of the upscaler.")),
+            "frame_generation" => Some(("Frame generation", "2x adds one intermediate frame per rendered frame. It can add input delay.")),
             _ => None,
         };
         if let Some((label, about)) = mac {

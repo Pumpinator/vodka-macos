@@ -158,16 +158,19 @@ Restart to change the output size. Rush Hour keeps its separate presets.
 
 Run `./start-macos.sh --play --series-x` on main or from a ZIP. Add
 `--selective` for a shorter startup. The preset uses CrossArch with ARM64EC,
-hardware ray tracing and MetalFX as 1:1 anti-aliasing. It requests 1920×1080
+hardware ray tracing and 1:1 anti-aliasing. It requests 1920×1080
 for both rendering and display and disables frame generation. Add
 `--fps 30 --vsync` to restore the earlier pacing.
-The preset ignores the F10 upscaler choice for this launch and uses its own
-cache. It shares your usual story saves. Omit `--series-x` to return to
-Series S.
+Story play uses the F10 upscaler choice, including an installed FSR 4 model.
+At native scale the input and output have identical dimensions. Use
+`--fsr4 off` to choose MetalFX for one session. Series X has its own cache
+and shares your usual story saves. Benchmarks keep their fixed backend.
 
 For 16:10, run `./start-macos.sh --play --series-x --1440p`. This requests
 2304×1440 for both rendering and output. Add `--framegen` to either Series X
-size to request MetalFX 2×. A generated frame does not advance the game.
+size to request MetalFX 2× or use `--mvfg` for motion-vector interpolation
+from the first pair of frames. The two options are mutually exclusive.
+Direct MVFG is for story play only. A generated frame does not advance the game.
 60 displayed FPS requires 30 real FPS and successful interpolation.
 
 On a development branch with the ARM64EC host and DLL already installed, use
@@ -523,7 +526,8 @@ revision `2f65640`.
 
 Open **F10 → Graphics → Upscaler** and use the left and right arrows to
 choose **MetalFX** or **FSR 4**. Restart VODKA to apply.
-FSR 4 uses the Full Reduced Grid profile. Frame generation remains MetalFX 2×.
+FSR 4 uses the Full Reduced Grid profile. Selecting it leaves the frame
+generator unchanged. For Series X story play, `--mvfg` requests MVFG 2×.
 Both upscalers use the same NGX interface, so low-level logs can still mention
 DLSS. The menu saves `macos_upscaler = fsr4` or `default` in the title's
 `settings.ini`. It cannot select or execute source code. VODKA checks the

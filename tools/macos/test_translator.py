@@ -246,6 +246,21 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(env["WINE_THREAD_QOS"], "1")
                 self.assertEqual((self.root/"data/save").read_bytes(), b"save")
             self.assertNotIn("LARP_MACOS_DRAW_HISTORY", env)
+            story = ["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--mvfg"]
+            with patch.dict(os.environ, VODKA_FSR4=""), patch.object(t.setup, "fsr4_settings",
+                    return_value={"VODKA_FSR4": "full-rg", "VODKA_FSR4_MENU": "1"}) as saved_scaler:
+                with self.assertRaisesRegex(ValueError, "direct MVFG"):
+                    t.main(story)
+                binary.write_bytes(binary.read_bytes() + b" LARP_MACOS_MVFG")
+                t.main(story)
+                saved_scaler.assert_called_with(None, None)
+                x = run.call_args.kwargs["env"]
+                self.assertEqual((x["LARP_MACOS_MVFG"], x["LARP_FRAME_GENERATION"]), ("1", "2x"))
+                self.assertEqual((x["LARP_RESOLUTION"], x["LARP_UPSCALER_SCALE"]), ("1920x1080", "1.0"))
+                self.assertEqual(x["VODKA_FSR4"], "full-rg")
+                t.main([*story[:-1], "--framegen", "--fsr4", "off"])
+                self.assertNotIn("LARP_MACOS_MVFG", run.call_args.kwargs["env"])
+                self.assertNotIn("VODKA_FSR4", run.call_args.kwargs["env"])
             with patch.object(t.setup, "fsr4_settings", side_effect=AssertionError("saved scaler override")), \
                  patch.dict(os.environ, {"LARP_MACOS_FIRST_USE":"1", "LARP_MACOS_SHARED_PSO":"1",
                                          "LARP_MACOS_CACHED_DRAWS":"1",

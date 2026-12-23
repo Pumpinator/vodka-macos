@@ -197,7 +197,9 @@ class Start(unittest.TestCase):
             "translator.py", "crossarch", "--thread-qos", "--output", "1080p",
             "--play", "--arm64ec", "--series-x", "--prewarm"])
         self.assertNotIn("--prewarm", self.options("--play", "--series-x", "--selective"))
-        for flags in (("--4k",), ("--check",), ("--fsr4", "full-rg")):
+        self.assertIn("--mvfg", self.options("--play", "--series-x", "--mvfg"))
+        self.assertIn("--series-x", self.options("--play", "--series-x", "--fsr4", "full-rg"))
+        for flags in (("--4k",), ("--check",), ("--mvfg", "--framegen")):
             result = self.invoke("--play", "--series-x", *flags)
             self.assertEqual(result.returncode, 2)
             self.assertNotIn("setup.py", result.stdout)

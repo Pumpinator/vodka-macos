@@ -44,7 +44,8 @@ CrossArch play options
   --play --low-memory                      Series S, 8 GiB card budget, no frame generation
   --play --no-framegen                     Turn off Series S frame generation
   --play --qhd                             Series S, 720p to 2560x1440 (16:9)
-  --play --series-x [--1440p] [--framegen]
+  --play --series-x [--1440p] [--framegen | --mvfg]
+      --mvfg uses motion-vector frame generation at 2x during story play.
   --play --fsr4 MODE [--fsr4-src PATH]     Optional upscaler, see README.md
   --play --check | --play --probe
 Benchmark options
@@ -221,7 +222,12 @@ if [ "${1:-}" = --play ]; then
                 shift 2
                 continue ;;
             --1440p) wide=--1440p; shift; continue ;;
-            --framegen) framegen=--framegen; shift; continue ;;
+            --framegen|--mvfg)
+                if [ -n "$framegen" ] && [ "$framegen" != "$1" ]; then
+                    echo "Choose either --framegen or --mvfg." >&2
+                    exit 2
+                fi
+                framegen=$1; shift; continue ;;
             --arm64ec|--no-arm64ec)
                 if [ -n "$native" ]; then echo "Choose one ARM64EC option." >&2; exit 2; fi
                 native=$1
@@ -290,7 +296,7 @@ if [ "${1:-}" = --play ]; then
         exit 2
     fi
     if [ -n "$wide$framegen" ] && [ -z "$series" ]; then
-        echo "--1440p and --framegen require --play --series-x or --benchmark --rush-hour." >&2
+        echo "Use --play --series-x for --1440p, --framegen or --mvfg." >&2
         exit 2
     fi
     if [ -n "$series" ]; then
@@ -298,10 +304,6 @@ if [ "${1:-}" = --play ]; then
             echo "Use --series-x with --play. Choose a size with --output. Omit --4k, --qhd, --check and --probe." >&2
             exit 2
         fi
-        case "${VODKA_FSR4:-off}" in
-            off) : ;;
-            *) echo "Native Series X uses MetalFX at 1:1. Omit --fsr4 or specify --fsr4 off." >&2; exit 2 ;;
-        esac
     fi
     if [ "$mode" = --play ]; then
         if [ "$native" = --no-arm64ec ]; then native=; else native=--arm64ec; fi
@@ -328,7 +330,8 @@ if [ "${1:-}" = --play ]; then
             size=$output
             frames="no generated frames"
             if [ -n "$wide" ]; then size=2304x1440; fi
-            if [ -n "$framegen" ]; then frames="MetalFX 2x requested"; fi
+            if [ "$framegen" = --framegen ]; then frames="MetalFX 2x requested"; fi
+            if [ "$framegen" = --mvfg ]; then frames="MVFG 2x requested"; fi
             echo "Series X • CrossArch${native:+ + ARM64EC} • output $size • $render • hardware RT • $rate • $frames"
         else
             if [ -n "$series_s" ]; then

@@ -826,7 +826,7 @@ static MACOS_UPSCALER: Setting = Setting {
     key: "macos_upscaler",
     page: larp_game::settings::Page::Picture,
     label: "Upscaler",
-    about: "Choose MetalFX or experimental FSR 4. Restart VODKA to apply. Frame generation stays on MetalFX.",
+    about: "Choose MetalFX or experimental FSR 4. Restart VODKA to apply. This does not change frame generation.",
     target: Target::Upscaler,
     choices: &[
         larp_game::settings::Choice { text: "default", value: 1.0 },
@@ -856,7 +856,8 @@ fn macos_menu(opts: &mut Vec<Opt>, installed: bool, fsr4: bool) {
                 opt.wanted = opt.running;
             }
             Target::Upscaler if fsr4 => *text = "FSR 4".into(),
-            Target::Upscaler | Target::FrameGenerator => *text = "MetalFX".into(),
+            Target::Upscaler => *text = "MetalFX".into(),
+            Target::FrameGenerator => *text = larp_gpu::dlssfg::Generator::Dlss.name().into(),
             _ => {}
         }
     }

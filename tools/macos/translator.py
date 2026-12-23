@@ -234,6 +234,8 @@ def main(argv=None):
                         help="Series X play or Rush Hour at native 2304x1440 (16:10)")
     parser.add_argument("--framegen", action="store_true",
                         help="request MetalFX 2x for Series X play or Rush Hour")
+    parser.add_argument("--mvfg", action="store_true",
+                        help="use motion-vector frame generation at 2x for Series X play")
     parser.add_argument("--vsync", action="store_true",
                         help="synchronize presentation and disable tearing instead of refresh pacing")
     parser.add_argument("--no-vsync", action="store_true",
@@ -270,6 +272,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     # Only interactive play may change the size, scale or cap freely.
     interactive = args.play and not args.benchmark
+    if args.mvfg:
+        if not (interactive and args.series_x and args.translator == CROSS) or args.framegen:
+            parser.error("Use --mvfg with CrossArch --play --series-x instead of --framegen")
+        args.framegen = True
     custom_output = args.output not in (*setup.OUTPUT_SIZES, "qhd")
     if (custom_output or args.render_scale) and not interactive:
         parser.error("--output auto, --output WIDTHxHEIGHT and --render-scale require normal --play")
@@ -315,14 +321,18 @@ def main(argv=None):
     if args.series_x:
         if not (args.play or args.run) or (args.output != "1080p" and not interactive):
             parser.error("--series-x requires --play or --run. Benchmarks and comparisons require --output 1080p.")
-        if (args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src:
+        if not interactive and ((args.fsr4 or os.getenv("VODKA_FSR4", "off")) not in ("", "off") or args.fsr4_src):
             parser.error("Use --fsr4 off for the native Series X measurement")
         # Keep the existing Series X prefix and cache. The pipeline manifest
         # still checks compatibility, including the selected resolution.
         variant += "-x1080"
     if (args.fsr4 or args.fsr4_src) and not args.play:
         parser.error("--fsr4 and --fsr4-src require --play")
-    fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src) if args.play and not (args.series_x or args.series_s) else {}
+    # Story play honors the F10 choice even at 1:1. Measurements keep their
+    # fixed backend regardless of what the player last selected.
+    fsr4_env = {}
+    if interactive and not args.series_s and (args.fsr4 or os.getenv("VODKA_FSR4")) != "off":
+        fsr4_env = setup.fsr4_settings(args.fsr4, args.fsr4_src)
     if args.prewarm and not args.play:
         parser.error("--prewarm requires --play")
     history = None
@@ -353,6 +363,10 @@ def main(argv=None):
             raise ValueError(f"Run ./start-macos.sh {build} first to prepare the requested host.")
         if not binary_ready(args.arm64ec, history, paired=bool(args.run), binary=binary):
             raise ValueError(f"Rebuild with ./start-macos.sh {build} for the requested launch options.")
+        if args.mvfg:
+            with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                if image.find(b"LARP_MACOS_MVFG") < 0:
+                    raise ValueError(f"Rebuild with ./start-macos.sh {build} for direct MVFG.")
 
     session = None
     if args.benchmark:
@@ -420,6 +434,8 @@ def main(argv=None):
         # A user can enable 2x from F10 even if Series X starts with it off.
         if args.framegen or (args.play and not args.benchmark):
             overrides["LARP_MVFG_FALLBACK"] = "0"
+        if args.mvfg:
+            overrides["LARP_MACOS_MVFG"] = "1"
         if args.framegen and args.benchmark and os.getenv("LARP_MACOS_INLINE_FG") == "1":
             overrides["LARP_MACOS_INLINE_FG"] = "1"
     # DXGI can still impose a smaller card budget. These are not process RAM limits.
