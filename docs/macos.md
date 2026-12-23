@@ -287,7 +287,13 @@ The original recording and your regular save stay separate.
 To compare streaming under load, set `LARP_DSTORAGE_WORKERS` to 4, 8 or
 12 for a benchmark. Four is the default. Set `LARP_THIN_THREADS` to 4–8
 to control command list translation separately. Change one setting at a
-time. For a separate test of asset decompression, use
+time. To test how the submitter helps the translation workers, use
+`LARP_THIN_STEAL_SMALLEST=surplus` with Rush Hour. This lets the submitter
+take its lightest queued recording when its batch has more work than the
+idle workers can take. The default waits until all workers are busy.
+The launcher keeps this switch out of normal play.
+
+For a separate test of asset decompression, use
 `LARP_INFLATE=libdeflate ./start-macos.sh --benchmark --rush-hour`.
 This uses the ARM64EC decoder when available. The default is `zlib`
 (zlib-rs). Look for `zlib streams inflated with libdeflate` in the
@@ -1866,7 +1872,12 @@ up to 64 additional predictions per loading worker.
   50 ms that ended during that frame can also qualify. Workers can wait
   in parallel, so only the measured frame interval triggers this rule.
   A separate local list keeps the latest 128 distinct qualifying pipelines
-  and successful one- and three-target waits of at least 100 ms. The reader prioritizes recent waits that
+  and successful one- and three-target waits of at least 100 ms.
+  On Series S with depth recovery enabled, this list also tracks successful
+  depth waits of at least 50 ms that finished in a frame over 100 ms.
+  These shorter frames leave the long-term history unchanged. Recovery
+  can run even when startup has no speculative jobs.
+  The reader prioritizes recent waits that
   also appear in the long-term stall history. Within each group it prefers
   the most recent wait, regardless of when the material was created.
   If space is tight, a measured recent wait takes priority over

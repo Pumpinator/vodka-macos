@@ -45,7 +45,9 @@ class Route(unittest.TestCase):
         self.assertEqual(env, dict(LARP_MACOS_BENCHMARK="1", LARP_HITCH_MS="1",
                                    LARP_MACOS_ROUTE="rush-hour", LARP_MACOS_ROUTE_SECONDS="150"))
         self.assertNotIn("LARP_CARRIERS", session.experiments)
-        session.configure({"LARP_CARRIERS": "1"}, guided=True)
+        self.assertNotIn("LARP_THIN_STEAL_SMALLEST", session.experiments)
+        session.configure({"LARP_CARRIERS": "1", "LARP_THIN_STEAL_SMALLEST": "surplus"}, guided=True)
+        self.assertEqual(session.experiments["LARP_THIN_STEAL_SMALLEST"], "surplus")
         self.assertEqual(session.experiments["LARP_CARRIERS"], "1")
         # Keep the exact mapped-write mode. "1" still means serial.
         for value in ("1", "parallel"):

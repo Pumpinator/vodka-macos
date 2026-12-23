@@ -593,8 +593,13 @@ pub(super) fn prepare() -> usize {
         let hints = ranked.map(|((pixel, pair), p)| (pixel, pair, p));
         plan.streaming = streaming_candidates(hints, slots, reserve, extended);
     }
-    if extended && (count > 0 || cross) && room_for_predictions(true, avail_memory_headroom()) {
-        plan.cached = cached_draws::start(slots, (!cross).then_some(hitches), HitchReplay::current());
+    // A fully warm Series S prefix can have no speculative jobs left, yet
+    // still lack a logged pipeline whose container only streams in later.
+    if extended && room_for_predictions(true, avail_memory_headroom()) {
+        let replay = HitchReplay::current();
+        if count > 0 || cross || replay.depth() {
+            plan.cached = cached_draws::start(slots, (!cross).then_some(hitches), replay);
+        }
     }
     let _ = PLAN.set(Mutex::new(plan));
     count
@@ -926,8 +931,14 @@ fn smooth_frames(previous: usize, us: u32, stalled: bool) -> usize {
 }
 
 pub(crate) fn observe_frame(us: u32, stalled: bool, before: Instant, now: Instant) {
-    if stalled && us > 250_000 {
-        super::super::created::confirm_depth_frame(before, now);
+    // Several Series S frames spent 66–123 ms waiting on a depth PSO,
+    // short of the severe hitch threshold. Keep those exact keys in
+    // bounded recent history only. Workers can overlap, so use wall time.
+    if stalled && us > 100_000 {
+        let severe = us > 250_000;
+        if severe || crate::console::current() == crate::console::Console::SeriesS {
+            super::super::created::confirm_depth_frame(before, now, severe);
+        }
     }
     if PLAN.get().is_none() {
         return;

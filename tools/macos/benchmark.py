@@ -401,7 +401,7 @@ class Session:
             self.experiments["LARP_MACOS_NATIVE_F16"] = env["LARP_MACOS_NATIVE_F16"]
         if env.get("LARP_HEAP_DIRECT") == "parallel":
             self.experiments["LARP_HEAP_DIRECT"] = "parallel"
-        for key in ("LARP_SHADER_PROFILES", "LARP_THIN_THREADS", "LARP_THIN_PRIORITY", "LARP_DSTORAGE_WORKERS", "LARP_INFLATE",
+        for key in ("LARP_SHADER_PROFILES", "LARP_THIN_THREADS", "LARP_THIN_STEAL_SMALLEST", "LARP_THIN_PRIORITY", "LARP_DSTORAGE_WORKERS", "LARP_INFLATE",
                     "LARP_HEAP_COALESCE", "LARP_HEAP_GAP", "LARP_RT_FAST_TRACE",
                     "LARP_MACOS_FAST_WAIT", "VODKA_PROFILE",
                     "LARP_MACOS_PACING", "LARP_MACOS_INLINE_FG", "LARP_MACOS_COMPOSITE", "LARP_VSYNC",

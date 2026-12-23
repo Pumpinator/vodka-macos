@@ -270,7 +270,7 @@ class Comparison(unittest.TestCase):
                 changed = run.call_args.kwargs["env"]
                 self.assertEqual((changed["LARP_FRAME_RATE"], changed["LARP_DISPLAY_MODE"]), ("40", "borderless"))
                 series = ["crossarch", "--wine", "arm", "--output", "1080p", "--series-x", "--play", "--1440p"]
-                with patch.dict(os.environ, LARP_THIN_THREADS="6", LARP_DSTORAGE_WORKERS="8", LARP_INFLATE="libdeflate",
+                with patch.dict(os.environ, LARP_THIN_THREADS="6", LARP_THIN_STEAL_SMALLEST="surplus", LARP_DSTORAGE_WORKERS="8", LARP_INFLATE="libdeflate",
                                 LARP_MACOS_RT_VERTEX_COPY="1", LARP_MACOS_RT_SPECIALIZE="1", LARP_MACOS_BARRIER_LOOKAHEAD="1", LARP_CARRIERS="1",
                                 LARP_MACOS_NATIVE_F16="color"):
                     t.main(series)
@@ -280,6 +280,7 @@ class Comparison(unittest.TestCase):
                 self.assertNotIn("LARP_CARRIERS", x)
                 self.assertNotIn("LARP_MACOS_BARRIER_LOOKAHEAD", x)
                 self.assertNotIn("LARP_THIN_THREADS", x)
+                self.assertNotIn("LARP_THIN_STEAL_SMALLEST", x)
                 self.assertNotIn("LARP_DSTORAGE_WORKERS", x)
                 self.assertNotIn("LARP_INFLATE", x)
                 self.assertEqual(x["LARP_RESOLUTION"], "2304x1440")
@@ -303,19 +304,22 @@ class Comparison(unittest.TestCase):
                 with patch.object(t, "KERNELS", dll), patch.dict(os.environ, LARP_CARRIERS="1"), \
                         self.assertRaisesRegex(ValueError, "Rebuild.*LARP_CARRIERS"):
                     t.main(bench)
+                with patch.object(t, "KERNELS", dll), patch.dict(os.environ, LARP_THIN_STEAL_SMALLEST="surplus"), \
+                        self.assertRaisesRegex(ValueError, "Rebuild.*LARP_THIN_STEAL_SMALLEST"):
+                    t.main(bench)
                 shader_flags = ("LARP_MACOS_BARRIER_LOOKAHEAD", "LARP_MACOS_RT_VERTEX_COPY", "LARP_MACOS_RT_SPECIALIZE",
                                 "LARP_MACOS_GI_PROBES", "LARP_SUBMIT_AHEAD", "LARP_CARRIERS", "LARP_MACOS_FOLIAGE_V2", "LARP_TEXTURE_AT_CACHE",
                                 "LARP_PIXEL_WAVE_SKIP", "LARP_WATER_TAPS", "LARP_SUN_TILE_PACK", "LARP_MACOS_VIEW_SCAN", "LARP_MACOS_SPLIT_UNORM",
                                 "LARP_MESH_DECLARED_PRUNE", "LARP_MACOS_MESH_PACK", "LARP_MACOS_MESH_DEPTH",
                                 "LARP_MACOS_SAT_MUL", "LARP_MACOS_LATE_SRV", "LARP_MACOS_WAVE_PAIR", "LARP_MACOS_MASK32", "LARP_ONE_QUEUE", "LARP_HEAP_DIRECT", "LARP_OBJECT_DIRECT")
-                ec_host.write_bytes(ec_host.read_bytes() + b" VODKA_BATCH_READBACKS LARP_MACOS_FOLIAGE LARP_MACOS_EC_RECORDS "
+                ec_host.write_bytes(ec_host.read_bytes() + b" VODKA_BATCH_READBACKS LARP_MACOS_FOLIAGE LARP_MACOS_EC_RECORDS LARP_THIN_STEAL_SMALLEST=surplus "
                                    + " ".join(shader_flags).encode())
                 with patch.object(t, "KERNELS", dll), patch.object(t.host_pressure, "wait_for_cooldown"), \
                         patch.object(t.host_pressure, "monitor"), patch.object(t.benchmark_clocks, "monitor"), \
                         patch("benchmark.Session.finish"), patch.dict(os.environ, dict.fromkeys(shader_flags, "1"), LARP_SHADER_PROFILES="*=wideloads",
                                                                       LARP_MACOS_INLINE_FG="1",
                                                                       LARP_MACOS_FOLIAGE="1", LARP_MACOS_EC_RECORDS="1",
-                                                                      LARP_THIN_THREADS="6", LARP_DSTORAGE_WORKERS="8",
+                                                                      LARP_THIN_THREADS="6", LARP_THIN_STEAL_SMALLEST="surplus", LARP_DSTORAGE_WORKERS="8",
                                                                       LARP_INFLATE="libdeflate", LARP_MACOS_HITCH_REPLAY="history",
                                                                       VODKA_BATCH_READBACKS="1", LARP_BARRIER_PRUNE="1",
                                                                       LARP_MACOS_COMPOSITE="compact"):
@@ -385,6 +389,7 @@ class Comparison(unittest.TestCase):
                 x = run.call_args.kwargs["env"]
                 self.assertEqual(x["LARP_SHADER_PROFILES"], "*=wideloads")
                 self.assertEqual(x["LARP_THIN_THREADS"], "6")
+                self.assertEqual(x["LARP_THIN_STEAL_SMALLEST"], "surplus")
                 self.assertEqual(x["LARP_DSTORAGE_WORKERS"], "8")
                 self.assertEqual(x["LARP_INFLATE"], "libdeflate")
                 self.assertEqual(x["LARP_MACOS_HITCH_REPLAY"], "history")

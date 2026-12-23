@@ -265,6 +265,13 @@ fn recover(
         None => &[],
     };
     let rank = depth_ranks(hints, hitches);
+    // Six-target materials only enter recent history after a successful
+    // mesh/pixel draw and a confirmed slow frame. Retain the exact-state
+    // check at both selection and reconstruction, even on Series S.
+    let series_s = crate::console::current() == crate::console::Console::SeriesS;
+    let confirmed_material = |key: &str| {
+        hitches.contains(key) || (series_s && rank.contains_key(key))
+    };
     let weight = |key: &str| rank.get(key).copied().or_else(|| hitches.contains(key).then_some(usize::MAX));
     if !six_targets && rank.is_empty() && hitches.is_empty() {
         return Recovered::default();
@@ -322,7 +329,7 @@ fn recover(
                 // and a successful slow compile qualifies. Never synthesize
                 // a multi-target state from a different shader pair.
                 3 if depth && stalled_before => &mut multi_target,
-                6 if exact_material_stall(&state, depth, !vertex, hitches.contains(&key)) => &mut multi_target,
+                6 if exact_material_stall(&state, depth, !vertex, confirmed_material(&key)) => &mut multi_target,
                 _ if vertex => return true,
                 1 if !hitches.is_empty() || !rank.is_empty() => {
                     last_was_recent = true;
@@ -383,7 +390,7 @@ fn recover(
     // After sorting, only the prefix with both kinds of evidence has
     // rank below hints.len(). Never increase the overall worker budget.
     let confirmed = multi_target.iter().take_while(|(key, _, _)| {
-        rank.get(key.as_str()).is_some_and(|&r| r < hints.len())
+        rank.get(key.as_str()).is_some_and(|&r| series_s || r < hints.len())
     }).count();
     let mut exact_prefix = stalled.iter().take_while(|(key, _, _)| rank.contains_key(key.as_str())).count();
     for draw in multi_target.into_iter().take(material_slots(limit / 8, confirmed)).rev() {
@@ -419,7 +426,7 @@ fn recover(
             continue;
         }
         let priority = record_depth_stall(&state, depth)
-            || exact_material_stall(&state, depth, pair[0].0 == "mesh", hitches.contains(&key));
+            || exact_material_stall(&state, depth, pair[0].0 == "mesh", confirmed_material(&key));
         let p = Pending::new(shaders, Some(state));
         if p.key() == key && eligible(&p) {
             if priority {
@@ -594,6 +601,30 @@ mod tests {
         for key in expected.split(',') {
             assert!(keys.contains(key), "missing {key}");
         }
+    }
+
+    // Run alone, using an isolated copy and only keys actually seen waiting
+    // on a successful depth draw in a slow Series S frame.
+    #[test]
+    #[ignore = "requires a cloned Series S cache and recorded depth waits"]
+    fn replay_series_s_recent_depth() {
+        crate::console::set(crate::console::Console::SeriesS);
+        let dir = std::path::PathBuf::from(std::env::var_os("VODKA_REPLAY_DIR").unwrap());
+        crate::pipeline::blobs::use_pipeline_cache(dir);
+        let expected = std::env::var("VODKA_REPLAY_EXPECT").unwrap();
+        let history = created::drawn();
+        let hitches = created::hitches();
+        let recent: Vec<_> = expected.split(',').rev().map(str::to_owned).collect();
+        assert!(recent.iter().all(|k| history.contains(k)));
+        let draws = recover(history.clone(), 104, &hitches, false, Some(Depth::Recent(&recent)), || false);
+        let keys: HashSet<_> = draws.priority.iter().map(Pending::key).collect();
+        assert!(draws.spare.is_empty() && keys.len() <= 26);
+        assert_eq!(keys.len(), draws.priority.len());
+        assert!(keys.iter().all(|k| history.contains(*k)));
+        for key in &recent {
+            assert!(keys.contains(key.as_str()), "missing {key}");
+        }
+        println!("Recovered {} observed keys in {} slots", recent.len(), keys.len());
     }
 
     #[test]

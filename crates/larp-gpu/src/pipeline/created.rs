@@ -304,11 +304,13 @@ pub(super) fn note_depth_wait(key: &str, recent: bool, short: Option<Instant>) {
 }
 
 impl Noted {
-    fn confirm_depth(&mut self, before: Instant, now: Instant) -> bool {
+    fn confirm_depth(&mut self, before: Instant, now: Instant, severe: bool) -> bool {
         let mut matched = false;
         self.short_depth.retain(|(at, key)| {
             if before < *at && *at <= now {
-                self.fresh_hitches.insert(key.clone());
+                if severe {
+                    self.fresh_hitches.insert(key.clone());
+                }
                 remember_depth(&mut self.recent_depth, key);
                 matched = true;
             }
@@ -320,10 +322,10 @@ impl Noted {
 
 // Never wait for a worker or the cache writer on the presentation path.
 // An overlooked hint only affects next launch's prewarm order.
-pub(super) fn confirm_depth_frame(before: Instant, now: Instant) {
+pub(super) fn confirm_depth_frame(before: Instant, now: Instant, severe: bool) {
     if let Ok(mut guard) = NOTED.try_lock()
         && let Some(noted) = guard.as_mut()
-        && noted.confirm_depth(before, now)
+        && noted.confirm_depth(before, now, severe)
     {
         super::blobs::note_slow_draw();
     }
@@ -1693,6 +1695,20 @@ mod tests {
     }
 
     #[test]
+    fn recent_depth_keeps_short_frame_hints_out_of_permanent_history() {
+        let before = Instant::now();
+        let end = before + std::time::Duration::from_millis(160);
+        let mut noted = Noted::default();
+        for key in ["one", "three", "three", "six"] {
+            noted.short_depth.push((end, key.to_owned()));
+        }
+        assert!(noted.confirm_depth(before, end, false));
+        assert_eq!(noted.recent_depth, ["one", "three", "six"]);
+        assert!(noted.fresh_hitches.is_empty());
+        assert!(noted.short_depth.is_empty());
+    }
+
+    #[test]
     fn recent_depth_confirms_only_waits_finishing_in_the_slow_frame() {
         use std::time::Duration;
         let before = Instant::now();
@@ -1702,13 +1718,13 @@ mod tests {
             (147, "second"), (300, "future"), (252, "end")] {
             noted.short_depth.push((at(ms), key.to_owned()));
         }
-        assert!(noted.confirm_depth(before, at(252)));
+        assert!(noted.confirm_depth(before, at(252), true));
         assert_eq!(noted.recent_depth, ["first", "second", "end"]);
         assert_eq!(noted.fresh_hitches.len(), 3);
         assert!(noted.recent_depth.iter().all(|k| noted.fresh_hitches.contains(k)));
         assert_eq!(noted.short_depth, [(at(300), "future".to_owned())]);
-        assert!(!noted.confirm_depth(at(252), at(299)));
-        assert!(!noted.confirm_depth(at(300), at(601)));
+        assert!(!noted.confirm_depth(at(252), at(299), true));
+        assert!(!noted.confirm_depth(at(300), at(601), true));
         assert!(noted.short_depth.is_empty());
     }
 

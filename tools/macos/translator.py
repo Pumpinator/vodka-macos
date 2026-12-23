@@ -383,6 +383,9 @@ def main(argv=None):
                 raise ValueError("Rebuild for Series S Rush Hour with ./start-macos.sh --setup-crossarch")
             if any(image.find(key.encode()) < 0 for key in sampling):
                 raise ValueError("Rebuild for isolated D3DMetal pipeline caches before testing sampling flags.")
+            if (os.getenv("LARP_THIN_STEAL_SMALLEST") == "surplus"
+                    and image.find(b"LARP_THIN_STEAL_SMALLEST=surplus") < 0):
+                raise ValueError("Rebuild for LARP_THIN_STEAL_SMALLEST=surplus before measuring submitter work.")
             if os.environ.get("LARP_HEAP_DIRECT") == "parallel" and image.find(b"LARP_HEAP_DIRECT=parallel") < 0:
                 raise ValueError("Rebuild for LARP_HEAP_DIRECT=parallel before measuring striped writes.")
             for key in ("LARP_MACOS_FOLIAGE", "LARP_MACOS_EC_RECORDS", "VODKA_BATCH_READBACKS",
@@ -562,7 +565,8 @@ def main(argv=None):
                     env[key] = "1"
             # Restrict runtime experiments to isolated benchmark saves.
             # In particular, fast-trace BLAS may exceed fixed title slots.
-            for key, choices in (("LARP_THIN_THREADS", ("4", "5", "6", "7", "8")),
+            for key, choices in (("LARP_THIN_STEAL_SMALLEST", ("0", "1", "surplus")),
+                                 ("LARP_THIN_THREADS", ("4", "5", "6", "7", "8")),
                                  ("LARP_DSTORAGE_WORKERS", ("4", "8", "12")),
                                  ("LARP_HEAP_COALESCE", ("0", "1")),
                                  ("LARP_HEAP_GAP", ("0", "2048", "4096")),

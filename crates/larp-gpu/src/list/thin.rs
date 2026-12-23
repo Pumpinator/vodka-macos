@@ -3389,6 +3389,25 @@ fn steal_smallest() -> bool {
     *ENABLED.get_or_init(|| default_on_flag(std::env::var("LARP_THIN_STEAL_SMALLEST").ok().as_deref()))
 }
 
+/// `LARP_THIN_STEAL_SMALLEST=surplus` (opt-in): as when on, but the submitter
+/// also takes a list while workers are idle, if more of its batch is queued
+/// than there are idle workers ([`claim_surplus`]). [`steal_smallest`] is on
+/// for this value too.
+fn steal_surplus() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let on = surplus_from(std::env::var("LARP_THIN_STEAL_SMALLEST").ok().as_deref());
+        if on {
+            tracing::info!("deferred lists: submitter shares pending work (LARP_THIN_STEAL_SMALLEST=surplus)");
+        }
+        on
+    })
+}
+
+fn surplus_from(asked: Option<&str>) -> bool {
+    asked.is_some_and(|v| v.trim().eq_ignore_ascii_case("surplus"))
+}
+
 fn prefix_flush() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| default_on_flag(std::env::var("LARP_THIN_PREFIX_FLUSH").ok().as_deref()))
@@ -3507,6 +3526,53 @@ fn claim_pending(
                 break;
             }
         }
+    }
+    ready.remove(best?.0)
+}
+
+/// The recordings of a batch by address, sorted, for [`claim_surplus`]. Only
+/// valid while the batch's slots keep the recordings alive.
+fn batch_members(pending: &[Arc<Recording>]) -> Vec<usize> {
+    let mut members: Vec<_> = pending.iter().map(|r| Arc::as_ptr(r) as usize).collect();
+    members.sort_unstable();
+    members
+}
+
+/// The lightest queued recording of the batch `members` ([`batch_members`]),
+/// if more of the batch is queued than there are idle workers. Entries of
+/// others are neither counted nor taken, wherever they stand: another
+/// submission may have put its own in front since the promotion.
+///
+/// Workers admit themselves under the queue's lock, so none can take an entry
+/// between the count and the claim. One that ends meanwhile may still be
+/// counted as busy, as in [`claim_pending`].
+///
+/// One pass over the queue with the lock held, and none if even the whole
+/// queue is no surplus.
+fn claim_surplus(
+    ready: &mut VecDeque<Arc<Recording>>,
+    members: &[usize],
+    active: usize,
+    workers: usize,
+) -> Option<Arc<Recording>> {
+    let idle = workers.saturating_sub(active);
+    if ready.len() <= idle {
+        return None;
+    }
+    let mut queued = 0;
+    let mut best: Option<(usize, u64)> = None;
+    for (i, rec) in ready.iter().enumerate() {
+        if members.binary_search(&(Arc::as_ptr(rec) as usize)).is_err() || rec.done() {
+            continue;
+        }
+        queued += 1;
+        let size = rec.remaining_work();
+        if best.is_none_or(|(_, least)| size < least) {
+            best = Some((i, size));
+        }
+    }
+    if queued <= idle {
+        return None;
     }
     ready.remove(best?.0)
 }
@@ -4120,6 +4186,9 @@ impl Batch {
             // Drain all remaining incomplete recordings: prefer stealing any
             // queued item in this batch over sleeping on an in-flight item.
             let mut check_ready = steal;
+            // Built once, without the queue's lock: `pending` only shrinks
+            // from here, and `slots` keeps every recording at its address.
+            let members = (steal && steal_surplus()).then(|| batch_members(pending));
             loop {
                 pending.retain(|r| !r.done());
                 placed.settle(slots);
@@ -4156,10 +4225,11 @@ impl Batch {
                         // Retry after a completion if workers are still waking.
                         // With no queued work, only a timed-out wait needs a rescan.
                         check_ready = smallest && !ready.queue.is_empty();
-                        claim_pending(
-                            &mut ready.queue, pending, smallest,
-                            ACTIVE_WORKERS.load(Acquire), LIVE_WORKERS.load(Acquire),
-                        )
+                        let (active, workers) = (ACTIVE_WORKERS.load(Acquire), LIVE_WORKERS.load(Acquire));
+                        match &members {
+                            Some(members) => claim_surplus(&mut ready.queue, members, active, workers),
+                            None => claim_pending(&mut ready.queue, pending, smallest, active, workers),
+                        }
                     };
                     if let Some(rec) = claimed {
                         check_ready = true;
@@ -6357,6 +6427,116 @@ mod scheduler_tests {
         });
         assert_eq!(claims.len(), jobs.len());
         assert!(jobs.iter().all(|r| claims.iter().filter(|c| Arc::ptr_eq(c, r)).count() == 1));
+    }
+
+    #[test]
+    fn surplus_stealing_is_opt_in_and_keeps_smallest_stealing_on() {
+        for asked in [None, Some(""), Some("0"), Some("1"), Some("off"), Some("on"), Some("true"), Some("surplus1")] {
+            assert!(!surplus_from(asked), "{asked:?}");
+        }
+        for asked in ["surplus", " SURPLUS "] {
+            assert!(surplus_from(Some(asked)));
+            assert!(default_on_flag(Some(asked)));
+        }
+    }
+
+    fn sized_jobs(words: &[u64]) -> Vec<Arc<Recording>> {
+        words.iter().map(|&words| {
+            let r = job(true);
+            r.handed_words.store(words, Release);
+            r
+        }).collect()
+    }
+
+    #[test]
+    fn submitter_takes_the_lightest_only_beyond_the_idle_workers() {
+        let jobs = sized_jobs(&[300, 100, 200]);
+        let members = batch_members(&jobs);
+        let mut ready = VecDeque::from(jobs.clone());
+        // The default leaves all three to the one idle worker.
+        assert!(claim_pending(&mut ready, &jobs, true, 5, 6).is_none());
+        // As many idle as queued: nothing is left over.
+        assert!(claim_surplus(&mut ready, &members, 3, 6).is_none());
+        assert!(Arc::ptr_eq(&claim_surplus(&mut ready, &members, 5, 6).unwrap(), &jobs[1]));
+        assert!(Arc::ptr_eq(&claim_surplus(&mut ready, &members, 5, 6).unwrap(), &jobs[2]));
+        // The last one is the idle worker's.
+        assert!(claim_surplus(&mut ready, &members, 5, 6).is_none());
+        assert_eq!(ready.len(), 1);
+        // With none idle, or no worker at all, the submitter makes progress.
+        assert!(Arc::ptr_eq(&claim_surplus(&mut ready, &members, 6, 6).unwrap(), &jobs[0]));
+        assert!(claim_surplus(&mut ready, &members, 6, 6).is_none());
+        ready.push_back(jobs[0].clone());
+        assert!(claim_surplus(&mut ready, &members, 0, 0).is_some());
+    }
+
+    #[test]
+    fn surplus_counts_and_takes_only_its_own_batch_in_a_mixed_queue() {
+        let own = sized_jobs(&[300, 100, 200]);
+        // Lighter, just as required, and in front after a later promotion.
+        let others = sized_jobs(&[1, 2, 3, 4]);
+        // In flight: pending, lightest of all, and not in the queue.
+        let running = sized_jobs(&[1]);
+        let mut pending = own.clone();
+        pending.extend(running);
+        pending.push(own[0].clone());
+        let members = batch_members(&pending);
+        let mixed = |own: &[Arc<Recording>]| {
+            let mut queue = VecDeque::from(others.clone());
+            for (i, r) in own.iter().enumerate() {
+                queue.insert(2 * i + 1, r.clone());
+            }
+            queue
+        };
+        let mut ready = mixed(&own);
+        assert!(Arc::ptr_eq(&claim_surplus(&mut ready, &members, 5, 6).unwrap(), &own[1]));
+        // One of its own and four of others: no surplus of this batch.
+        let mut ready = mixed(&own[..1]);
+        assert!(claim_surplus(&mut ready, &members, 5, 6).is_none());
+        assert_eq!(ready.len(), 5);
+        // None of its own: not another's, even with every worker busy.
+        let mut ready = mixed(&[]);
+        assert!(claim_surplus(&mut ready, &members, 6, 6).is_none());
+        assert!(ready.iter().map(Arc::as_ptr).eq(others.iter().map(Arc::as_ptr)));
+    }
+
+    #[test]
+    fn racing_surplus_steals_and_worker_claim_each_entry_once() {
+        let words: Vec<u64> = (1..=64).collect();
+        let batches = [sized_jobs(&words), sized_jobs(&words)];
+        let ready = Mutex::new(batches.iter().flatten().cloned().collect::<VecDeque<_>>());
+        let start = std::sync::Barrier::new(3);
+        let mut claims = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                start.wait();
+                (0..32).map_while(|_| take_required(&mut held(&ready), true)).collect::<Vec<_>>()
+            });
+            let submit = |own: &[Arc<Recording>]| {
+                let members = batch_members(own);
+                let is_own = |r: &Arc<Recording>| own.iter().any(|o| Arc::ptr_eq(o, r));
+                let mut claims = Vec::new();
+                start.wait();
+                loop {
+                    let mut ready = held(&ready);
+                    let queued = ready.iter().filter(|r| is_own(r)).count();
+                    let claimed = claim_surplus(&mut ready, &members, 5, 6);
+                    drop(ready);
+                    assert_eq!(claimed.is_some(), queued > 1);
+                    let Some(rec) = claimed else { return claims };
+                    assert!(is_own(&rec));
+                    claims.push(rec);
+                }
+            };
+            let [first, second] = &batches;
+            let a = scope.spawn(move || submit(first));
+            let b = scope.spawn(move || submit(second));
+            let mut claims = worker.join().unwrap();
+            claims.extend(a.join().unwrap());
+            claims.extend(b.join().unwrap());
+            claims
+        });
+        claims.extend(held(&ready).drain(..));
+        assert_eq!(claims.len(), 128);
+        assert!(batches.iter().flatten().all(|r| claims.iter().filter(|c| Arc::ptr_eq(c, r)).count() == 1));
     }
 
     #[test]
