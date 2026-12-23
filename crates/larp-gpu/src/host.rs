@@ -22593,6 +22593,10 @@ pub(crate) fn evidence_sample(frames: u32, draws: u64, dropped: u64, indirect: u
     }
 }
 
+/// Rush Hour's frame recorder, called with each real frame's draws. Set once by
+/// the input layer when a benchmark arms.
+pub static ON_TITLE_PRESENT: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
@@ -22667,6 +22671,13 @@ impl Meter {
         let detail = hitch_detail::enabled().map(|t| t.take());
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
+        if let Some(record) = ON_TITLE_PRESENT.get() {
+            // The title's own draws, as the other hosts count them; the
+            // frame line has those sent to the card.
+            static SEEN: AtomicU64 = AtomicU64::new(0);
+            let title = crate::list::title_draws();
+            record(title - SEEN.swap(title, Ordering::Relaxed));
+        }
         let card_copies_now = inline_card_copies();
         let card_barriers_now = inline_card_barriers();
         let frame_card_copies = card_copies_now.saturating_sub(HITCH_CARD_COPIES_PREV.swap(card_copies_now, Ordering::Relaxed));

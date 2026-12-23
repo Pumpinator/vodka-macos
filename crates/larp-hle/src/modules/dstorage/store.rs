@@ -1170,10 +1170,36 @@ fn append_batch(
     write_buf: &mut Vec<u8>,
     index_buf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
+    let floor = store.free_floor;
+    let mut asked = false;
     append_batch_with(
         store, files, batch, write_buf, index_buf,
-        super::super::storage::disk_free, write_all_at,
+        |dir| {
+            // The batch's first sample may be a recent one that left no room.
+            // The one after a retirement must see the space it gave back.
+            let first = !std::mem::replace(&mut asked, true);
+            if first && let Some(free) = low_space(None, floor) {
+                return free;
+            }
+            let free = super::super::storage::disk_free(dir);
+            low_space(Some(free), floor);
+            free
+        },
+        write_all_at,
     )
+}
+
+/// The last free-space sample if it left nothing to write and is under five
+/// seconds old; `fresh` replaces it. Below the floor every batch is refused,
+/// and asking macOS each time cost 7 ms of CPU a frame.
+fn low_space(fresh: Option<u64>, floor: u64) -> Option<u64> {
+    static LOW: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+    let mut low = LOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(free) = fresh {
+        *low = (disk_budget(free, floor) == 0).then(|| (std::time::Instant::now(), free));
+        return None;
+    }
+    low.filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(5)).map(|(_, free)| free)
 }
 
 fn append_batch_with(

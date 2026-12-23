@@ -593,6 +593,8 @@ def main(argv=None):
                     if value not in choices:
                         raise ValueError(f"Benchmark {key} must be one of {', '.join(choices)}.")
                     env[key] = value
+            # Rush Hour experiments by name, as JSON: {"LARP_CARRIERS": "1"}. Benchmarks only.
+            env.update(json.loads(os.getenv("VODKA_BENCHMARK_SET", "{}")))
             session = benchmark.Session(HOME, args.name, args.record, args.seconds, rush_hour=args.rush_hour)
             data = session.data
             session.configure(env, series_s=args.series_s, memory=memory, draw_distance=args.draw_distance,

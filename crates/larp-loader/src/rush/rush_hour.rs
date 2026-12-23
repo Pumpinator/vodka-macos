@@ -815,6 +815,7 @@ impl Run {
                 "Rush hour: above 300 km/h"
             );
             if seconds < FAST_SECONDS as f32 {
+                super::recorder::note(format!("route t={t:.2} fast_seconds={seconds:.2}"));
                 tracing::warn!(t, fast_seconds = seconds, "Rush hour: route disturbance");
             }
         }
@@ -939,6 +940,7 @@ impl Run {
             }
             let distance_m = distance(target, at);
             if distance_m > 10. {
+                super::recorder::note(format!("route t={t:.2} distance_m={distance_m:.1}"));
                 tracing::warn!(t, distance_m, "Rush hour: route disturbance");
             }
         }

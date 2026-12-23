@@ -3118,6 +3118,8 @@ const LIST_COUNTER_SHARDS: usize = 16;
 
 #[repr(align(128))]
 struct ListCounterShard {
+    /// Draws the title recorded, never taken back ([`title_draws`]).
+    title_draws: std::sync::atomic::AtomicU64,
     draws: std::sync::atomic::AtomicU64,
     dispatches: std::sync::atomic::AtomicU64,
 }
@@ -3125,6 +3127,7 @@ struct ListCounterShard {
 impl ListCounterShard {
     const fn new() -> Self {
         Self {
+            title_draws: std::sync::atomic::AtomicU64::new(0),
             draws: std::sync::atomic::AtomicU64::new(0),
             dispatches: std::sync::atomic::AtomicU64::new(0),
         }
@@ -3156,7 +3159,9 @@ fn count_draws(n: u64) {
     if n == 0 {
         return;
     }
-    my_list_counter_shard().draws.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    let shard = my_list_counter_shard();
+    shard.draws.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    shard.title_draws.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     if crate::cardzones::times() {
         for _ in 0..n {
             crate::framewaits::happened(crate::framewaits::Then::Draw);
@@ -3328,6 +3333,11 @@ pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// All draws the title has recorded, counted as the other Rush Hour hosts do.
+pub(crate) fn title_draws() -> u64 {
+    LIST_COUNTERS.iter().map(|s| s.title_draws.load(std::sync::atomic::Ordering::Relaxed)).sum()
+}
 
 /// Draws (any kind, mesh and indirect included) and compute dispatches
 /// recorded since the last call.

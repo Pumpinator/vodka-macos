@@ -4,7 +4,9 @@
 //! arms the script after native-resolution gameplay has settled. The script
 //! runs only on the title's outer interpreter call, never on the input thread.
 mod downtown;
+pub mod mute;
 mod native;
+pub mod recorder;
 mod rush_hour;
 mod world;
 
@@ -297,7 +299,10 @@ unsafe extern "C" fn tick(regs: *mut crate::callhook::Regs) {
             }
             return;
         }
-        Ok(Err(reason)) => tracing::error!("Rush Hour interrupted: {reason}"),
+        Ok(Err(reason)) => {
+            recorder::note(format!("interrupted {reason}"));
+            tracing::error!("Rush Hour interrupted: {reason}")
+        }
         Err(_) => tracing::error!("Rush Hour controller panicked"),
     }
     STATUS.store(FAILED, Ordering::Release);
@@ -319,7 +324,9 @@ impl State {
                         return Ok(());
                     }
                     Ok(rush_hour::Step::Playing(t)) if t >= WARMUP => {
-                        STATUS.store(MEASURING, Ordering::Release)
+                        STATUS.store(MEASURING, Ordering::Release);
+                        recorder::begin();
+                        recorder::pose(n.coords(n.player()));
                     }
                     Err(e) => {
                         if playing {

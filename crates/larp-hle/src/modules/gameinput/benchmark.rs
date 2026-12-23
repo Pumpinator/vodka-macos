@@ -94,6 +94,7 @@ impl Track {
 }
 
 fn finish(why: &'static str) {
+    larp_loader::rush::recorder::end(why);
     tracing::info!("benchmark end {why}");
     crate::modules::lifecycle::end_title(why, Box::new(|| {}));
 }
@@ -104,6 +105,10 @@ pub(super) fn arm() {
     }
     let route = std::env::var("LARP_MACOS_ROUTE");
     let rush = route.as_deref() == Ok("rush-hour");
+    if rush {
+        let _ = larp_gpu::ON_TITLE_PRESENT.set(larp_loader::rush::recorder::present);
+        larp_loader::rush::mute::start();
+    }
     let drive = match route.as_deref() {
         Ok("drive") => true,
         Ok("run" | "rush-hour") => false,
