@@ -119,9 +119,8 @@ impl<'a> Layout<'a> {
         }
         if let Some(Cpu { own, pc, busiest_thread }) = full.cpu {
             self.meter("CPU", percent(own), Some(own / 100.0), own >= 90.0);
-            if pc >= 90.0 || pc - own >= 20.0 {
-                self.meter(if full.unified_memory { "Whole Mac" } else { "Whole PC" }, percent(pc), Some(pc / 100.0), pc >= 90.0);
-            }
+            let whole = if full.unified_memory { "Whole Mac" } else { "Whole PC" };
+            self.meter(whole, percent(pc), Some(pc / 100.0), pc >= 90.0);
             if let Some(thread) = busiest_thread {
                 self.meter("Busiest thread", percent(thread), Some(thread / 100.0), thread >= 90.0);
             }

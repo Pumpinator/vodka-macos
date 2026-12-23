@@ -35,6 +35,7 @@ pub const LATER_SWITCHES: &[&str] = &[
     "LARP_HOST_FLOAT",
     "LARP_AMD_FAST_FP",
     "LARP_KILLS_GO_ON",
+    "LARP_HELPER_AT_ENTRY",
     "LARP_SHADER_PROFILES",
     "LARP_MACOS_PAGE_READS",
     "LARP_CUBE_ARRAYS",
@@ -54,6 +55,7 @@ pub const LATER_SWITCHES: &[&str] = &[
     "LARP_MACOS_MESH_PACK",
     // A raw RGB32 view needs matching byte loads, even in a warmed cache.
     "LARP_RGB32_RAW",
+    "LARP_PLACE_VALUES",
 ];
 pub const EMULATION: &[&str] = &[
     "LARP_VIEW_LIMIT",
@@ -66,6 +68,7 @@ pub const EMULATION: &[&str] = &[
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TranslatorFacts {
     pub wine: bool,
+    pub rdna3: bool,
     pub join_edges: bool,
     pub loop_exit: bool,
     pub uniform_first_lane: bool,
@@ -74,6 +77,7 @@ pub struct TranslatorFacts {
 }
 static FACTS: RwLock<TranslatorFacts> = RwLock::new(TranslatorFacts {
     wine: false,
+    rdna3: false,
     join_edges: false,
     loop_exit: false,
     uniform_first_lane: false,
@@ -211,6 +215,7 @@ impl EffectiveSettings {
         } = self;
         let TranslatorFacts {
             wine,
+            rdna3,
             join_edges,
             loop_exit,
             uniform_first_lane,
@@ -269,6 +274,12 @@ impl EffectiveSettings {
         out.push(u8::from(profile_file.is_some()));
         if let Some(hash) = profile_file {
             out.extend(hash)
+        }
+        // The original amd and amd-wine fixtures both represent an RX 7900.
+        // Encode deviations from that mapping, so existing output keys for
+        // unchanged programs survive. Unknown AMD devices remain distinct.
+        if *rdna3 != (*amd && !*rdna2 && !*rx9000) {
+            out.extend(b"rdna3-override");
         }
         out
     }

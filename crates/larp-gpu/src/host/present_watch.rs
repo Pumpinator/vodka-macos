@@ -22,7 +22,7 @@ impl PresentWatch {
     pub(crate) fn returned(&mut self, start: Instant, end: Instant, success: bool) {
         use super::cardwait::{self, Mode};
 
-        let Some(bound) = cardwait::bound() else {
+        let Some(bound) = cardwait::bound().map(Duration::from_secs) else {
             return;
         };
         if cardwait::mode() == Mode::Off {

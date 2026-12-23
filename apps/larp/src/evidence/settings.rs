@@ -66,7 +66,8 @@ fn override_value(s: &Setting, text: &str) -> Option<f64> {
         | Target::Hdr
         | Target::FramePacing
         | Target::AnisotropicFiltering
-        | Target::FullReflections => {
+        | Target::FullReflections
+        | Target::RawReflections => {
             match t.to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -138,6 +139,24 @@ fn evidence_records_the_effective_frame_cap_over_a_saved_value() {
 }
 
 #[test]
+fn raw_reflections_take_only_the_switch_values() {
+    let overrides = |ini: &str, value: &str| {
+        Settings::resolve(ini, Console::SeriesX, |key| (key == "LARP_RR_RAW").then(|| value.to_owned()))
+            .map(|settings| settings.fields["overrides"].clone())
+    };
+    let on = overrides("", "1").unwrap();
+    assert!(on.contains("raw_reflections=on"), "{on}");
+    for value in ["on", "TRUE", "yes"] {
+        assert_eq!(overrides("", value).unwrap(), on);
+    }
+    // Not a value: the same as any other word that is none, whatever the file has.
+    for ini in ["", "raw_reflections=on", "raw_reflections=off"] {
+        assert_eq!(overrides(ini, "arm").ok(), overrides(ini, "nonsense").ok(), "{ini}");
+    }
+    assert_ne!(overrides("", "arm").ok(), Some(on));
+}
+
+#[test]
 fn frame_pacing_is_recorded_only_when_it_is_set() {
     let overrides = |ini: &str, env: Option<&str>| {
         Settings::resolve(ini, Console::SeriesX, |key| {
@@ -199,8 +218,9 @@ impl Settings {
                 s.target,
                 Target::StickSensitivity(_)
                     | Target::StickCurve(_)
-                    | Target::PanelKey
+                    | Target::PanelKey(_)
                     | Target::PanelScale
+                    | Target::PerfOverlay
                     | Target::PerfAlerts
                     | Target::RainFix
             ) {
